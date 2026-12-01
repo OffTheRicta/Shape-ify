@@ -9,7 +9,7 @@ permissions:
 
 jobs:
   ios-release:
-    runs-on: macos-26
+    runs-on: xcode-27
     timeout-minutes: 90
 
     steps:
@@ -19,7 +19,13 @@ jobs:
           persist-credentials: false
 
       - name: Show Apple toolchain
-        run: xcodebuild -version
+        shell: bash
+        run: |
+          set -euo pipefail
+          xcodebuild -version
+          sdk_version="$(xcrun --sdk iphoneos --show-sdk-version)"
+          echo "iOS SDK: $sdk_version"
+          test "${sdk_version%%.*}" -ge 27
 
       - name: Install Flutter
         uses: subosito/flutter-action@v2
@@ -178,6 +184,10 @@ jobs:
               raise SystemExit('Unexpected bundle ID in signed IPA')
           if info.get('UIDeviceFamily') != [1]:
               raise SystemExit('Signed IPA still declares iPad support; no artifact uploaded')
+          for key in ('NSLocationWhenInUseUsageDescription',
+                      'NSLocationAlwaysAndWhenInUseUsageDescription'):
+              if not info.get(key, '').strip():
+                  raise SystemExit(f'Missing location purpose string in signed IPA: {key}')
           PY
 
       - name: Upload signed IPA
