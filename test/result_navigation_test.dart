@@ -28,6 +28,11 @@ void main() {
     final backButton = find.text('Back to flat observations');
     expect(backButton, findsOneWidget);
     expect(find.textContaining('Drag to move'), findsOneWidget);
+    final rotate = find.text('Switch to rotate');
+    await tester.ensureVisible(rotate);
+    await tester.tap(rotate);
+    await tester.pump();
+    expect(find.text('Switch to pan'), findsOneWidget);
   });
 
   testWidgets('title, plot, controls, actions, then explanation', (tester) async {

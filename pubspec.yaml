@@ -23,4 +23,6 @@ flutter:
   assets:
     - assets/family_crest.png
     - assets/logo.png
-    - assets/home-sunrise.jpg
+    - assets/shapeify-earthrise.jpg
+    - assets/shapeify-mark.png
+    - assets/shapeify-signature.png

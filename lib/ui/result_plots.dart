@@ -48,6 +48,7 @@ class ResultViewportFit {
 class _ResultPlotsState extends State<ResultPlots> {
   bool globe = false;
   bool allPairs = false;
+  bool dragRotates = false;
   double flatYaw = .35, flatPitch = .38;
   int selected = 0;
   double zoom = 1;
@@ -186,6 +187,11 @@ class _ResultPlotsState extends State<ResultPlots> {
               pan = focal - (focal - details.focalPointDelta - pan) *
                 (next / zoom);
               zoom = next;
+            } else if (dragRotates) {
+              final delta = details.focalPointDelta;
+              flatYaw = (flatYaw + delta.dx * .01 + math.pi) %
+                (2 * math.pi) - math.pi;
+              flatPitch = (flatPitch + delta.dy * .01).clamp(-1.35, 1.35);
             } else {
               pan += details.focalPointDelta;
             }
@@ -210,6 +216,14 @@ class _ResultPlotsState extends State<ResultPlots> {
               style: const TextStyle(fontSize: 10, color: Colors.white,
                 shadows: [Shadow(color: Colors.black, blurRadius: 5)])))),
         ]))),
+      Align(
+        alignment: Alignment.centerLeft,
+        child: TextButton.icon(
+          onPressed: () => setState(() => dragRotates = !dragRotates),
+          icon: Icon(dragRotates ? Icons.threed_rotation : Icons.pan_tool_alt),
+          label: Text(dragRotates ? 'Switch to pan' : 'Switch to rotate'),
+        ),
+      ),
       _compactSlider(context, title: 'Zoom', value: '${zoom.toStringAsFixed(1)}×',
         position: _zoomSliderValue, key: const Key('zoom-slider'),
         onChanged: _setZoomFromSlider),

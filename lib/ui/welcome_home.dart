@@ -27,27 +27,30 @@ class WelcomeHome extends StatelessWidget {
       padding: const EdgeInsets.fromLTRB(20, 14, 20, 24),
       children: [
         Row(
+          mainAxisAlignment: MainAxisAlignment.center,
           children: [
-            CustomPaint(
-              size: const Size(48, 36),
-              painter: _BrandMark(theme.colorScheme.primary),
-            ),
-            const SizedBox(width: 10),
-            Flexible(child: Text('Shape-ify', style: theme.textTheme.headlineMedium)),
+            Image.asset('assets/shapeify-mark.png', width: 72,
+              excludeFromSemantics: true),
+            const SizedBox(width: 8),
+            Flexible(child: Text('Shape-ify', style: theme.textTheme.headlineMedium?.copyWith(
+              fontWeight: FontWeight.w800, fontStyle: FontStyle.italic))),
           ],
         ),
         const SizedBox(height: 6),
-        Text('Measure • Construct • Conclude', style: theme.textTheme.titleSmall),
+        Text('Measure • Construct • Conclude', textAlign: TextAlign.center, style: theme.textTheme.titleSmall),
         const SizedBox(height: 18),
         ClipRRect(
           borderRadius: BorderRadius.circular(18),
           child: AspectRatio(
-            aspectRatio: 2.6,
-            child: Image.asset('assets/home-sunrise.jpg', fit: BoxFit.cover,
+            aspectRatio: 898 / 438,
+            child: Image.asset('assets/shapeify-earthrise.jpg', fit: BoxFit.cover,
               excludeFromSemantics: true),
           ),
         ),
-        const SizedBox(height: 20),
+        const SizedBox(height: 10),
+        Text('Turn real-world observations into surface geometry',
+          textAlign: TextAlign.center, style: theme.textTheme.titleMedium),
+        const SizedBox(height: 16),
         if (error != null) Text(error!, style: TextStyle(color: theme.colorScheme.error)),
         FilledButton.icon(
           onPressed: onGroup,
@@ -88,40 +91,4 @@ class WelcomeHome extends StatelessWidget {
       ],
     );
   }
-}
-
-class _BrandMark extends CustomPainter {
-  final Color accent;
-  const _BrandMark(this.accent);
-
-  @override
-  void paint(Canvas canvas, Size size) {
-    final line = Paint()
-      ..color = accent
-      ..style = PaintingStyle.stroke
-      ..strokeWidth = 2
-      ..strokeCap = StrokeCap.round;
-    final upper = Path()
-      ..moveTo(3, 25)
-      ..quadraticBezierTo(22, 2, 43, 12);
-    final lower = Path()
-      ..moveTo(3, 29)
-      ..quadraticBezierTo(24, 37, 45, 18);
-    canvas.drawPath(upper, line);
-    canvas.drawPath(lower, line);
-    final star = Path()
-      ..moveTo(31, 4)
-      ..lineTo(33, 12)
-      ..lineTo(41, 14)
-      ..lineTo(33, 16)
-      ..lineTo(31, 24)
-      ..lineTo(29, 16)
-      ..lineTo(21, 14)
-      ..lineTo(29, 12)
-      ..close();
-    canvas.drawPath(star, Paint()..color = const Color(0xffffcf73));
-  }
-
-  @override
-  bool shouldRepaint(covariant _BrandMark oldDelegate) => oldDelegate.accent != accent;
 }
