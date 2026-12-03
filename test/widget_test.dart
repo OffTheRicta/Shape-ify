@@ -51,14 +51,21 @@ void main() {
 
     await tester.tap(find.text('Create Group'));
     await tester.pumpAndSettle();
-    expect(find.text('Create group'), findsOneWidget);
+    expect(find.text('Group name (optional)'), findsOneWidget);
     expect(find.text('Five-letter group code'), findsNothing);
+    await tester.ensureVisible(find.text('Next'));
+    await tester.tap(find.text('Next'));
+    await tester.pumpAndSettle();
+    expect(find.text('Experiment Settings'), findsOneWidget);
+    expect(find.text('Common-plane reference'), findsOneWidget);
 
+    await tester.pageBack();
+    await tester.pumpAndSettle();
     await tester.pageBack();
     await tester.pumpAndSettle();
     await tester.tap(find.text('Join Group'));
     await tester.pumpAndSettle();
-    expect(find.text('Create group'), findsNothing);
+    expect(find.text('Group name (optional)'), findsNothing);
     expect(find.text('Five-letter group code'), findsOneWidget);
     expect(find.text('Join group'), findsOneWidget);
     expect(tester.takeException(), isNull);
