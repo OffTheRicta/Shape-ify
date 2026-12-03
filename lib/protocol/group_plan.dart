@@ -37,6 +37,40 @@ class ParticipantSite {
   }
 }
 
+class GroupSettings {
+  const GroupSettings({
+    this.name = '',
+    this.minimumObservers = 3,
+    this.targetSize,
+    this.commonPlane = false,
+  });
+
+  final String name;
+  final int minimumObservers;
+  final int? targetSize;
+  final bool commonPlane;
+
+  bool get needsSettingsRelay =>
+      name.isNotEmpty || minimumObservers != 3 || targetSize != null || commonPlane;
+  String get measurementLabel => commonPlane ? 'Common-plane comparison' : 'Gravity-referenced';
+  static const distanceLabel = 'GPS-derived 3D chord';
+
+  Map<String, dynamic> toJson() => {
+    'name': name,
+    'minimumObservers': minimumObservers,
+    'targetSize': targetSize,
+    'measurementMode': commonPlane ? 'commonPlane' : 'gravity',
+    'distanceMode': 'gpsChord',
+  };
+
+  factory GroupSettings.fromJson(Map? json) => GroupSettings(
+    name: json?['name'] as String? ?? '',
+    minimumObservers: json?['minimumObservers'] as int? ?? 3,
+    targetSize: json?['targetSize'] as int?,
+    commonPlane: json?['measurementMode'] == 'commonPlane',
+  );
+}
+
 /// A common UTC window and three star names; contains no participant positions.
 class SharedPlan {
   final List<String> stars;
@@ -46,10 +80,12 @@ class SharedPlan {
   final bool distributed;
   final DateTime? deadlineUtc;
   final List<SiteWindow> windows;
+  final GroupSettings settings;
 
   SharedPlan(Iterable<String> stars, this.targetUtc, this.createdUtc,
       this.siteCount, {Iterable<String> excludedStations = const [],
         this.distributed = false, this.deadlineUtc,
+        this.settings = const GroupSettings(),
         Iterable<SiteWindow> windows = const []})
       : stars = List.unmodifiable(stars),
         excludedStations = List.unmodifiable(excludedStations),
@@ -68,6 +104,7 @@ class SharedPlan {
     'stars': stars, 'targetUtc': targetUtc.toIso8601String(),
     'createdUtc': createdUtc.toIso8601String(), 'siteCount': siteCount,
     'excludedStations': excludedStations,
+    if (settings.needsSettingsRelay) 'settings': settings.toJson(),
     if (distributed) 'distributed': true,
     if (deadlineUtc != null) 'deadlineUtc': deadlineUtc!.toIso8601String(),
     if (windows.isNotEmpty) 'window': windows.map((w) => w.toJson()).toList(),
@@ -81,6 +118,7 @@ class SharedPlan {
     excludedStations: (json['excludedStations'] as List? ?? const [])
         .cast<String>(),
     distributed: json['distributed'] == true,
+    settings: GroupSettings.fromJson(json['settings'] as Map?),
     deadlineUtc: json['deadlineUtc'] == null ? null :
       DateTime.parse(json['deadlineUtc'] as String),
     windows: (json['window'] as List? ?? const []).map((w) =>

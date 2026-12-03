@@ -94,11 +94,21 @@ class RelayClient {
       return payload;
     } finally { client.close(force: true); }
   }
-  static Future<RelayIdentity> enter(String url, String tag, {String? code}) async {
+  static Future<RelayIdentity> enter(String url, String tag, {
+    String? code, GroupSettings settings = const GroupSettings(),
+  }) async {
     final normalized = checkUrl(url);
-    final reply = await RelayClient(normalized).request('POST',
+    final client = RelayClient(normalized);
+    if (code == null && settings.needsSettingsRelay) {
+      final capabilities = await client.request('GET', '/healthz');
+      if (capabilities['groupSettings'] != 1) {
+        throw StateError('This relay needs the group settings update before it can save these choices.');
+      }
+    }
+    final reply = await client.request('POST',
       code == null ? '/v1/groups' : '/v1/groups/${code.toUpperCase()}/join',
-      {'tag': tag, 'demo': const bool.fromEnvironment('SHAPEIFY_DEMO')});
+      {'tag': tag, 'demo': const bool.fromEnvironment('SHAPEIFY_DEMO'),
+        if (code == null && settings.needsSettingsRelay) 'settings': settings.toJson()});
     final identity = RelayIdentity(normalized, reply['code'] as String,
       (reply['self'] as Map)['id'] as String, (reply['self'] as Map)['tag'] as String,
       reply['token'] as String, reply['isMaster'] as bool,

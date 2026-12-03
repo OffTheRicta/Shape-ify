@@ -8,6 +8,7 @@ import '../measurement/observation.dart';
 import '../protocol/session.dart';
 import '../protocol/session_repository.dart';
 import '../protocol/relay_client.dart';
+import '../protocol/group_plan.dart';
 import 'relay_group_page.dart';
 import '../solver/comparison.dart';
 import '../reconstruction/layout.dart';
@@ -183,8 +184,9 @@ class _HomePageState extends State<HomePage> {
               Text('Group Results · ${s.id}', style: Theme.of(context).textTheme.titleLarge),
               Text('${stations.length} observers · ${s.observations.length} observations'),
               Text('${fittedNormals.length} station orientations fitted'),
-              const Text('Gravity-referenced · GPS-derived 3D chord constraints'),
-              if (commonPlaneRms != null)
+              Text('${s.plan?.settings.measurementLabel ?? 'Gravity-referenced'} · '
+                '${GroupSettings.distanceLabel} constraints'),
+              if (commonPlaneRms != null && s.plan?.settings.commonPlane == true)
                 Text('Common-plane disagreement: ${commonPlaneRms.toStringAsFixed(2)}° RMS'),
               if (s.observations.any((o) => o.azimuthReference == 'magnetic'))
                 const Text('Contains magnetic headings. Review fit residuals before interpreting the plots.'),

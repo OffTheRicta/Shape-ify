@@ -7,10 +7,65 @@ import 'package:qr/qr.dart';
 import 'package:share_plus/share_plus.dart';
 import 'package:url_launcher/url_launcher.dart';
 import '../astronomy/sky.dart';
+import '../protocol/group_plan.dart';
+import '../measurement/observation.dart';
 import '../protocol/relay_client.dart';
 import 'scroll_cues.dart';
 
 enum GroupEntry { create, join }
+
+class _ExperimentSettingsPage extends StatefulWidget {
+  const _ExperimentSettingsPage({
+    required this.name, required this.minimum, required this.target,
+  });
+  final String name;
+  final int minimum;
+  final int? target;
+
+  @override
+  State<_ExperimentSettingsPage> createState() => _ExperimentSettingsPageState();
+}
+
+class _ExperimentSettingsPageState extends State<_ExperimentSettingsPage> {
+  bool commonPlane = false;
+
+  @override
+  Widget build(BuildContext context) => Scaffold(
+    appBar: AppBar(title: const Text('Experiment Settings')),
+    body: SafeArea(child: ListView(
+      padding: const EdgeInsets.all(20),
+      children: [
+        Text('Measurement Mode', style: Theme.of(context).textTheme.titleMedium),
+        const Text('Applies to the whole group. Original readings are preserved.'),
+        const SizedBox(height: 8),
+        for (final option in [false, true])
+          Card(child: ListTile(
+            leading: Icon(commonPlane == option
+              ? Icons.radio_button_checked : Icons.radio_button_unchecked),
+            selected: commonPlane == option,
+            title: Text(option ? 'Common-plane reference' : 'Gravity-referenced (default)'),
+            subtitle: Text(option
+              ? 'Compare fitted station directions against a shared plane.'
+              : 'Use local gravity to define each station’s vertical direction.'),
+            onTap: () => setState(() => commonPlane = option),
+          )),
+        const SizedBox(height: 12),
+        const Card(child: ListTile(
+          title: Text('Distance Mode'),
+          subtitle: Text(GroupSettings.distanceLabel),
+        )),
+        const SizedBox(height: 20),
+        FilledButton(
+          onPressed: () => Navigator.pop(context, GroupSettings(
+            name: widget.name, minimumObservers: widget.minimum,
+            targetSize: widget.target, commonPlane: commonPlane,
+          )),
+          child: const Text('Next'),
+        ),
+      ],
+    )),
+  );
+}
 
 class _GroupInvitePage extends StatelessWidget {
   const _GroupInvitePage({required this.groupCode});
@@ -142,6 +197,9 @@ class _RelayGroupPageState extends State<RelayGroupPage> {
   );
   final code = TextEditingController();
   final tag = TextEditingController();
+  final groupName = TextEditingController();
+  int minimumObservers = 3;
+  int? targetSize;
   RelayIdentity? identity;
   Map<String, dynamic>? state;
   Timer? polling;
@@ -292,6 +350,16 @@ class _RelayGroupPageState extends State<RelayGroupPage> {
 
   Future<void> _enter({required bool master}) async {
     if (busy) return;
+    var settings = const GroupSettings();
+    if (master && widget.entry == GroupEntry.create) {
+      final chosen = await Navigator.of(context).push<GroupSettings>(
+        MaterialPageRoute(builder: (_) => _ExperimentSettingsPage(
+          name: groupName.text.trim(), minimum: minimumObservers, target: targetSize,
+        )),
+      );
+      if (chosen == null || !mounted || busy) return;
+      settings = chosen;
+    }
     setState(() {
       busy = true;
       error = null;
@@ -301,6 +369,7 @@ class _RelayGroupPageState extends State<RelayGroupPage> {
         url.text,
         tag.text,
         code: master ? null : code.text.trim(),
+        settings: settings,
       );
       if (!mounted) return;
       setState(() => identity = joined);
@@ -329,6 +398,49 @@ class _RelayGroupPageState extends State<RelayGroupPage> {
       Navigator.of(context).push<void>(
         MaterialPageRoute(builder: (_) => _GroupInvitePage(groupCode: groupCode)),
       );
+
+  Future<void> _reviewStation(RelayIdentity current, Map member) async {
+    final readings = (state?['pendingObservations'] as List? ?? [])
+        .whereType<Map>()
+        .where((record) => record['observer'] == member['tag'])
+        .map((record) => Observation.fromJson(Map<String, dynamic>.from(record)))
+        .toList();
+    final approved = await showDialog<bool>(
+      context: context,
+      builder: (context) => AlertDialog(
+        title: Text('Quality Review · ${member['tag']}'),
+        content: SingleChildScrollView(child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            if (readings.isEmpty) const Text('The relay reports three readings from this station.'),
+            for (final reading in readings)
+              ListTile(
+                contentPadding: EdgeInsets.zero,
+                title: Text(reading.starId),
+                subtitle: Text('${reading.altitudeDeg.toStringAsFixed(1)}° elevation · '
+                  '${reading.azimuthDeg.toStringAsFixed(1)}° ${reading.azimuthReference} azimuth\n'
+                  '±${reading.angularUncertaintyDeg.toStringAsFixed(1)}° recorded uncertainty'
+                  '${reading.simulated ? ' · Simulated' : ''}'),
+              ),
+            if (readings.any((reading) => reading.azimuthReference == 'magnetic'))
+              const Text('Magnetic headings carry compass uncertainty. The original headings are retained.'),
+          ],
+        )),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(context, false),
+            child: const Text('Back')),
+          FilledButton(onPressed: () => Navigator.pop(context, true),
+            child: const Text('Acknowledge readings')),
+        ],
+      ),
+    );
+    if (approved == true && mounted) {
+      await _perform(() => RelayClient.forIdentity(current).action(
+        current, 'ack', {'memberId': member['id']},
+      ));
+    }
+  }
 
   Future<void> _updateReportedLocation() async {
     final current = identity;
@@ -686,6 +798,7 @@ class _RelayGroupPageState extends State<RelayGroupPage> {
     url.dispose();
     code.dispose();
     tag.dispose();
+    groupName.dispose();
     super.dispose();
   }
 
@@ -701,8 +814,9 @@ class _RelayGroupPageState extends State<RelayGroupPage> {
         received == 0 &&
         members.every((m) => (m['received'] as List).isEmpty);
     final plan = data?['plan'] as Map?;
-    final allReady =
-        members.length >= 3 && members.every((m) => m['hasSite'] == true);
+    final groupSettings = GroupSettings.fromJson(data?['settings'] as Map?);
+    final allReady = members.length >= groupSettings.minimumObservers &&
+        members.every((m) => m['hasSite'] == true);
     final searchResult = search;
 
     final sitesData = (data?['sites'] as List? ?? []).cast<Map>();
@@ -845,6 +959,31 @@ class _RelayGroupPageState extends State<RelayGroupPage> {
                   const Text(
                     'Real observations are retained for the public Shape-ify collection. Locations are used for calculations; the public display deliberately shifts station positions.',
                   ),
+                if (widget.entry == GroupEntry.create) ...[
+                  TextField(controller: groupName, maxLength: 50,
+                    decoration: const InputDecoration(labelText: 'Group name (optional)')),
+                  DropdownButtonFormField<int>(
+                    initialValue: minimumObservers,
+                    decoration: const InputDecoration(labelText: 'Minimum observers'),
+                    items: [for (var n = 3; n <= 12; n++)
+                      DropdownMenuItem(value: n, child: Text('$n'))],
+                    onChanged: (value) => setState(() {
+                      minimumObservers = value!;
+                      if (targetSize != null && targetSize! < minimumObservers) targetSize = null;
+                    }),
+                  ),
+                  DropdownButtonFormField<int>(
+                    key: ValueKey(minimumObservers),
+                    initialValue: targetSize ?? 0,
+                    decoration: const InputDecoration(labelText: 'Target size (optional)'),
+                    items: [
+                      const DropdownMenuItem(value: 0, child: Text('No target')),
+                      for (var n = minimumObservers; n <= 12; n++)
+                        DropdownMenuItem(value: n, child: Text('$n')),
+                    ],
+                    onChanged: (value) => setState(() => targetSize = value == 0 ? null : value),
+                  ),
+                ],
                 TextField(
                   controller: tag,
                   maxLength: 20,
@@ -866,7 +1005,7 @@ class _RelayGroupPageState extends State<RelayGroupPage> {
                   children: [
                     if (widget.entry != GroupEntry.join) FilledButton(
                       onPressed: busy ? null : () => _enter(master: true),
-                      child: const Text('Create group'),
+                      child: Text(widget.entry == GroupEntry.create ? 'Next' : 'Create group'),
                     ),
                     if (widget.entry == GroupEntry.join) FilledButton(
                       onPressed: busy || code.text.trim().length != 5
@@ -897,13 +1036,15 @@ class _RelayGroupPageState extends State<RelayGroupPage> {
                 ),
               ] else ...[
                 SelectableText(
-                  'Group ${current.code}',
+                  groupSettings.name.isEmpty ? 'Group ${current.code}'
+                    : '${groupSettings.name} · ${current.code}',
                   style: Theme.of(context).textTheme.headlineMedium,
                 ),
                 Text(
                   'Your tag: ${current.tag} • ${current.master ? 'Organizer' : 'Participant'}',
                 ),
                 Text('Status: $phase'),
+                Text('${groupSettings.measurementLabel} · ${GroupSettings.distanceLabel}'),
                 if (phase == 'observing' && activeMembers.isNotEmpty) ...[
                   const SizedBox(height: 8),
                   Text('$submitted of ${activeMembers.length} submitted'),
@@ -982,14 +1123,8 @@ class _RelayGroupPageState extends State<RelayGroupPage> {
                   FilledButton(
                     onPressed: busy
                         ? null
-                        : () => _perform(
-                            () => RelayClient.forIdentity(current).action(
-                              current,
-                              'ack',
-                              {'memberId': pendingAck.first['id']},
-                            ),
-                          ),
-                    child: Text('Acknowledge ${pendingAck.first['tag']}'),
+                        : () => _reviewStation(current, pendingAck.first),
+                    child: Text('Review ${pendingAck.first['tag']}'),
                   )
                 else if (publishReady)
                   FilledButton(
@@ -1075,7 +1210,8 @@ class _RelayGroupPageState extends State<RelayGroupPage> {
                     ),
                   if (current.master)
                     Text(
-                      '${members.length}/12 joined • ${members.where((m) => m['hasSite'] == true).length} locations ready',
+                      '${members.length}/${groupSettings.targetSize ?? 12} joined • '
+                      '${members.where((m) => m['hasSite'] == true).length} locations ready',
                     ),
                 ],
                 if ((phase == 'planning' || canReplan) && current.master) ...[

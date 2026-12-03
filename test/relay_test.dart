@@ -6,6 +6,17 @@ import 'package:roundhound/protocol/session_repository.dart';
 import 'package:roundhound/measurement/observation.dart';
 
 void main() {
+  test('group settings survive plan round trips and old plans use defaults', () {
+    final plan = SharedPlan(['Sirius', 'Rigel', 'Canopus'], DateTime.utc(2026, 12, 3),
+      DateTime.utc(2026, 12, 2), 3, settings: const GroupSettings(
+        name: 'Melbourne comparison', minimumObservers: 4, targetSize: 6, commonPlane: true,
+      ));
+    final decoded = SharedPlan.fromJson(plan.toJson());
+    expect(decoded.settings.toJson(), plan.settings.toJson());
+    final legacy = plan.toJson()..remove('settings');
+    expect(SharedPlan.fromJson(legacy).settings.needsSettingsRelay, isFalse);
+  });
+
   test('readings remain held until that member approves submission', () async {
     SharedPreferences.setMockInitialValues({});
     const member = RelayIdentity('https://relay.roundhound.info',
