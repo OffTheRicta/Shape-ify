@@ -1,4 +1,5 @@
 import 'dart:math' as math;
+import 'dart:convert';
 import 'package:flutter/material.dart';
 import 'package:share_plus/share_plus.dart';
 import 'package:uuid/uuid.dart';
@@ -10,6 +11,7 @@ import '../protocol/relay_client.dart';
 import 'relay_group_page.dart';
 import '../solver/comparison.dart';
 import '../reconstruction/layout.dart';
+import '../reconstruction/spatial_fit.dart';
 import '../astronomy/visibility.dart' as star;
 import 'station_diagram.dart';
 import 'result_plots.dart';
@@ -122,12 +124,41 @@ class _HomePageState extends State<HomePage> {
       subject: 'Shape-ify ${session!.title}'));
   }
 
+  Future<void> _exportGroupCsv(ExperimentSession group, BuildContext context) async {
+    String cell(Object value) => '"${value.toString().replaceAll('"', '""')}"';
+    final csv = [
+      'observer,star,utc,elevation_deg,azimuth_deg,heading_reference,uncertainty_deg,simulated',
+      for (final o in group.observations)
+        [o.observer, o.starId, o.observedUtc.toIso8601String(), o.altitudeDeg,
+          o.azimuthDeg, o.azimuthReference, o.angularUncertaintyDeg, o.simulated]
+          .map(cell).join(','),
+    ].join('\r\n');
+    final box = context.findRenderObject() as RenderBox;
+    final name = 'Shape-ify-${group.id}.csv';
+    await SharePlus.instance.share(ShareParams(
+      files: [XFile.fromData(utf8.encode(csv), mimeType: 'text/csv')],
+      fileNameOverrides: [name],
+      subject: name,
+      sharePositionOrigin: box.localToGlobal(Offset.zero) & box.size,
+    ));
+  }
+
   @override Widget build(BuildContext context) {
     final s=session;
     if (s==null) return const Scaffold(body:Center(child:CircularProgressIndicator()));
     final online = relay != null && relay!.code == s.id;
     final pairs=ComparisonSolver.all(s.observations);
     final stations = StationLayout.arrange(s.observations);
+    final fittedNormals = online
+        ? stations.map((station) => StationOrientation.fit(station.observations))
+            .whereType<StationOrientation>().map((orientation) => orientation.up).toList()
+        : <SpatialVector>[];
+    final normalSum = fittedNormals.fold(SpatialVector.zero, (sum, normal) => sum + normal);
+    final commonPlaneRms = fittedNormals.length >= 2 && normalSum.length > 1e-9
+        ? math.sqrt(fittedNormals.map((normal) =>
+            math.pow(math.acos(normal.dot(normalSum.unit).clamp(-1.0, 1.0)), 2))
+            .reduce((a, b) => a + b) / fittedNormals.length) * 180 / math.pi
+        : null;
     final assembled = AssemblyLayout.ready(stations, s.plan?.stars,
         s.plan?.siteCount, s.plan?.excludedStations ?? const []);
     return Scaffold(appBar:AppBar(title:const Text('Results'),
@@ -146,6 +177,19 @@ class _HomePageState extends State<HomePage> {
         controller: scrollController,
         padding: const EdgeInsets.fromLTRB(16, 16, 16, 36), children:[
         if (online) ...[
+          Card(child: Padding(
+            padding: const EdgeInsets.all(16),
+            child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+              Text('Group Results · ${s.id}', style: Theme.of(context).textTheme.titleLarge),
+              Text('${stations.length} observers · ${s.observations.length} observations'),
+              Text('${fittedNormals.length} station orientations fitted'),
+              const Text('Gravity-referenced · GPS-derived 3D chord constraints'),
+              if (commonPlaneRms != null)
+                Text('Common-plane disagreement: ${commonPlaneRms.toStringAsFixed(2)}° RMS'),
+              if (s.observations.any((o) => o.azimuthReference == 'magnetic'))
+                const Text('Contains magnetic headings. Review fit residuals before interpreting the plots.'),
+            ]),
+          )),
           ResultPlots(stations: stations,
             sessionId: s.id,
             description: 'Each phone updates its plots as readings arrive. Reserved stations join the final result within 48 hours. Candidate views are illustrative.',
@@ -186,6 +230,19 @@ class _HomePageState extends State<HomePage> {
             'Approximate GPS reference separation: ${(p.baselineM/1000).toStringAsFixed(2)} km${p.baselineApproximate ? ' (short-range approximation only)' : ''}\n'
             'The catalog residual uses an Earth-rotation/geodetic reference model; it is not independent proof of ground shape.'))),
         const Divider(),
+        if (online && s.observations.isNotEmpty) ...[
+          CheckboxListTile(
+            value: exportConsent,
+            onChanged: (value) => setState(() => exportConsent = value ?? false),
+            title: const Text('I agree to share these observation records'),
+            subtitle: const Text('The CSV includes observer tags, UTC times, angles and uncertainties.'),
+          ),
+          Builder(builder: (buttonContext) => OutlinedButton.icon(
+            onPressed: exportConsent ? () => _exportGroupCsv(s, buttonContext) : null,
+            icon: const Icon(Icons.ios_share),
+            label: const Text('Export Data (CSV)'),
+          )),
+        ],
         if (!online) CheckboxListTile(value:exportConsent,onChanged:(v)=>setState(()=>exportConsent=v??false),
           title:const Text('I agree to share precise locations, times and notes with the group'),
           subtitle:const Text('The recipient can retain and forward this information. Review records above first.')),

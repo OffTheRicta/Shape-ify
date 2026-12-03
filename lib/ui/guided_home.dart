@@ -32,6 +32,12 @@ class _GuidedHomeState extends State<GuidedHome> with WidgetsBindingObserver {
   String? error;
   bool loading = true, locating = false, aiming = false, completed = false;
   bool captureInProgress = false;
+  bool submitting = false;
+  bool syncing = false;
+  bool checkingDevice = false;
+  bool? rearCameraAvailable, motionAvailable;
+  Set<String> receivedStars = {};
+  Set<String> heldReadings = {};
   int starIndex = 0;
   List<SkyTarget> stars = [];
   DateTime guideTime = DateTime.now().toUtc();
@@ -131,18 +137,104 @@ class _GuidedHomeState extends State<GuidedHome> with WidgetsBindingObserver {
 
   Future<void> _syncRelay() async {
     final current = relay;
-    if (current == null) return;
+    if (current == null || syncing) return;
+    syncing = true;
     try {
       final client = RelayClient.forIdentity(current);
       var status = await client.status(current);
       final updated = await RelaySync.apply(current, status);
       await RelaySync.pushPending(current, status, updated);
       status = await client.status(current);
-      if (!mounted || aiming) return;
-      session = await RelaySync.apply(current, status);
-      setState(_updateTargets);
+      final synced = await RelaySync.apply(current, status);
+      final self = (status['members'] as List).cast<Map>()
+          .firstWhere((member) => member['id'] == current.memberId);
+      if (!mounted || aiming || relay?.memberId != current.memberId) return;
+      setState(() {
+        session = synced;
+        receivedStars = (self['received'] as List).cast<String>().toSet();
+        _updateTargets();
+      });
     } catch (_) { // Retain the local readings; retry when the relay is reachable.
+    } finally {
+      syncing = false;
     }
+  }
+
+  List<Observation> get _myReadings {
+    final local = session;
+    if (local == null) return [];
+    return [
+      for (final star in local.plan?.stars ?? const <String>[])
+        ...local.observations.where((o) => o.observer == observer && o.starId == star).take(1),
+    ];
+  }
+
+  Future<void> _saveReading(Observation reading) async {
+    final current = relay;
+    if (current != null) {
+      await RelaySync.holdForReview(current, reading.id);
+      heldReadings.add(reading.id);
+    }
+    final updated = session!.withObservation(reading);
+    await SessionRepository.save(updated);
+    session = updated;
+  }
+
+  Future<void> _submitReadings() async {
+    final current = relay;
+    final readings = _myReadings;
+    if (current == null || readings.length != 3 || submitting) return;
+    setState(() => submitting = true);
+    try {
+      final ids = readings.map((o) => o.id).toList();
+      await RelaySync.approveForSubmission(current, ids);
+      if (!mounted) return;
+      setState(() => heldReadings.removeAll(ids));
+      await _syncRelay();
+    } catch (e) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('$e')));
+      }
+    } finally {
+      if (mounted) setState(() => submitting = false);
+    }
+  }
+
+  Widget _reviewReadings() {
+    final readings = _myReadings;
+    final awaitingReview = readings.any((o) => heldReadings.contains(o.id));
+    final received = readings.length == 3 &&
+        readings.every((o) => receivedStars.contains(o.starId));
+    return ListView(
+      padding: const EdgeInsets.all(20),
+      children: [
+        Text(received ? 'Observations Submitted' : 'My Observation Complete',
+          style: Theme.of(context).textTheme.headlineSmall),
+        Text(received ? 'Relay received all three readings.'
+          : awaitingReview ? 'Review your readings before submitting.'
+          : 'Saved on this phone. Waiting for the relay to confirm receipt.'),
+        for (final reading in readings)
+          Card(child: ListTile(
+            title: Text(reading.starId),
+            subtitle: Text('${reading.altitudeDeg.toStringAsFixed(1)}° elevation · '
+              '${reading.azimuthDeg.toStringAsFixed(1)}° ${reading.azimuthReference} azimuth\n'
+              '${reading.observedUtc.toIso8601String()} · '
+              '±${reading.angularUncertaintyDeg.toStringAsFixed(1)}° recorded uncertainty'),
+          )),
+        if (!received)
+          FilledButton(
+            onPressed: submitting || readings.length != 3 ? null : _submitReadings,
+            child: Text(awaitingReview ? 'Submit My Observations' : 'Retry submission'),
+          ),
+        if (!awaitingReview)
+          OutlinedButton(
+            onPressed: _openSessions,
+            child: const Text('View Group Progress'),
+          ),
+        if (received)
+          OutlinedButton(onPressed: _openRecords, child: const Text('View Results')),
+      ],
+    );
   }
 
   bool get plannedWindowOpen {
@@ -171,6 +263,32 @@ class _GuidedHomeState extends State<GuidedHome> with WidgetsBindingObserver {
       final altitude = SkyGuide.horizontal(target.star,
           fix.latitude, fix.longitude, now).altitudeDeg;
       return altitude >= 12 && altitude <= 85;
+    });
+  }
+
+  Future<void> _checkDevice() async {
+    if (checkingDevice) return;
+    setState(() => checkingDevice = true);
+    Future<bool> probe(Future<bool> check) async {
+      try {
+        return await check.timeout(const Duration(seconds: 6));
+      } catch (_) {
+        return false;
+      }
+    }
+    final capabilities = await Future.wait([
+      probe(availableCameras().then((cameras) =>
+        cameras.any((camera) => camera.lensDirection == CameraLensDirection.back))),
+      probe(Future.wait<bool>([
+        accelerometerEventStream().timeout(const Duration(seconds: 5)).first.then((_) => true),
+        magnetometerEventStream().timeout(const Duration(seconds: 5)).first.then((_) => true),
+      ]).then((_) => true)),
+    ]);
+    if (!mounted) return;
+    setState(() {
+      rearCameraAvailable = capabilities[0];
+      motionAvailable = capabilities[1];
+      checkingDevice = false;
     });
   }
 
@@ -239,10 +357,8 @@ class _GuidedHomeState extends State<GuidedHome> with WidgetsBindingObserver {
         altitudeDeg: target.altitudeDeg, azimuthDeg: target.azimuthDeg,
         angularUncertaintyDeg: 15, positionUncertaintyM: 2000,
         nakedEyeConfirmed: false, simulated: true, azimuthReference: 'true');
-      session = session!.withObservation(reading);
-      await SessionRepository.save(session!);
+      await _saveReading(reading);
     }
-    if (relay != null) await _syncRelay();
     if (mounted) setState(() { aiming = false; completed = true; });
   }
 
@@ -355,10 +471,7 @@ class _GuidedHomeState extends State<GuidedHome> with WidgetsBindingObserver {
       if (mounted) ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(problems.join('; '))));
       return;
     }
-    final updated = session!.withObservation(observation);
-    await SessionRepository.save(updated);
-    session = updated;
-    if (relay != null) await _syncRelay();
+    await _saveReading(observation);
     if (!mounted) return;
     final measured = session!.observations.where((o) => o.observer == observer)
         .map((o) => o.starId).toSet();
@@ -412,12 +525,15 @@ class _GuidedHomeState extends State<GuidedHome> with WidgetsBindingObserver {
           latitude: position?.latitude, longitude: position?.longitude, entry: entry)));
     final current = await SessionRepository.active();
     final newRelay = await RelayStore.read();
+    final held = newRelay == null ? <String>{} : await RelaySync.awaitingReview(newRelay);
     if (mounted) {
       final station = newRelay?.tag ?? observer;
       final seen = current.observations.where((reading) =>
         reading.observer == station).map((reading) => reading.starId).toSet();
       final hasAll = current.plan?.stars.every(seen.contains) ?? false;
       setState(() { session = current; relay = newRelay;
+        heldReadings = held;
+        receivedStars = {};
         observer = station;
         completed = hasAll;
         _updateTargets(); });
@@ -427,9 +543,7 @@ class _GuidedHomeState extends State<GuidedHome> with WidgetsBindingObserver {
     } else if (openCamera == true && mounted) {
       await _locate();
       if (!mounted || position == null) return;
-      if (includedInPlan && plannedWindowOpen && darkNow && sharedStarsVisibleNow) {
-        await _start();
-      } else {
+      if (!includedInPlan || !plannedWindowOpen || !darkNow || !sharedStarsVisibleNow) {
         setState(() => error = 'Camera guide opens at the shared time, after dark, when all three stars are visible.');
       }
     } else if (mounted && position == null && (newRelay != null || current.plan != null)) {
@@ -617,7 +731,9 @@ class _GuidedHomeState extends State<GuidedHome> with WidgetsBindingObserver {
                         '${stars[starIndex].star.name}'),
                       const Text('Moving to the next star…'),
                     ]))
-                  : ActionFirstScroll(
+                  : completed && relay != null
+                    ? _reviewReadings()
+                    : ActionFirstScroll(
                       actionId: session?.plan == null ? 'join-group' : p == null
                         ? 'locate' :
                         completed ? 'view-results' :
@@ -626,7 +742,7 @@ class _GuidedHomeState extends State<GuidedHome> with WidgetsBindingObserver {
                       builder: (scrollController) => ListView(
                         controller: scrollController,
                         padding: const EdgeInsets.all(20), children: [
-                  Text('The group will use these same 3 stars',
+                  Text('Prepare to Observe',
                       style: Theme.of(context).textTheme.headlineSmall),
                   const SizedBox(height: 12),
                   if (error != null) Card(color: Theme.of(context).colorScheme.errorContainer,
@@ -658,7 +774,17 @@ class _GuidedHomeState extends State<GuidedHome> with WidgetsBindingObserver {
                     const SizedBox(height: 8),
                   ],
                   if (p != null) ...[
-                    Text('Location accuracy: about ${p.accuracy.round()} m · Station $observer'),
+                    Text('GPS · about ${p.accuracy.round()} m accuracy · Station $observer'),
+                    Text(rearCameraAvailable == null ? 'Rear camera · Check on this phone'
+                      : rearCameraAvailable! ? 'Rear camera · Detected' : 'Rear camera · Unavailable'),
+                    Text(motionAvailable == null ? 'Motion and compass · Check on this phone'
+                      : motionAvailable! ? 'Motion and compass · Responding'
+                      : 'Motion or compass readings unavailable'),
+                    const Text('Heading reference · Magnetic, uncalibrated'),
+                    TextButton(
+                      onPressed: checkingDevice ? null : _checkDevice,
+                      child: Text(checkingDevice ? 'Checking device…' : 'Check device'),
+                    ),
                     if (session?.plan != null && !includedInPlan)
                       const Text('Your station is outside this plan because it has no dark sky at the shared time. Your location report is still saved; ask the organizer for a later group plan.'),
                     const SizedBox(height: 8),

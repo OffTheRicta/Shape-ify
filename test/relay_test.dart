@@ -6,6 +6,20 @@ import 'package:roundhound/protocol/session_repository.dart';
 import 'package:roundhound/measurement/observation.dart';
 
 void main() {
+  test('readings remain held until that member approves submission', () async {
+    SharedPreferences.setMockInitialValues({});
+    const member = RelayIdentity('https://relay.roundhound.info',
+      'ABCDE', 'member-id', 'Owl', 'test-token', false);
+    const other = RelayIdentity('https://relay.roundhound.info',
+      'ABCDE', 'other-id', 'Wren', 'test-token', false);
+    await RelaySync.holdForReview(member, 'sirius');
+    await RelaySync.holdForReview(member, 'rigel');
+    expect(await RelaySync.awaitingReview(member), {'sirius', 'rigel'});
+    expect(await RelaySync.awaitingReview(other), isEmpty);
+    await RelaySync.approveForSubmission(member, ['sirius']);
+    expect(await RelaySync.awaitingReview(member), {'rigel'});
+  });
+
   test('location is quantized on the phone before upload', () {
     final location = CoarseLocation.from(-33.8688, 151.2093);
     expect((location['latitude']! + 33.8688).abs(), lessThan(0.02));

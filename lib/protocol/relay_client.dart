@@ -136,6 +136,35 @@ class RelayClient {
 
 /// Reconcile the relay into this phone's local session, where all solvers run.
 class RelaySync {
+  static String _reviewKey(RelayIdentity identity) =>
+      'shapeify.review.${identity.code}.${identity.memberId}';
+
+  static Future<Set<String>> awaitingReview(RelayIdentity identity) async {
+    final prefs = await SharedPreferences.getInstance();
+    return (prefs.getStringList(_reviewKey(identity)) ?? []).toSet();
+  }
+
+  static Future<void> holdForReview(
+      RelayIdentity identity, String observationId) async {
+    final prefs = await SharedPreferences.getInstance();
+    final key = _reviewKey(identity);
+    final ids = (prefs.getStringList(key) ?? []).toSet()..add(observationId);
+    if (!await prefs.setStringList(key, ids.toList())) {
+      throw StateError('Could not save this reading for review.');
+    }
+  }
+
+  static Future<void> approveForSubmission(
+      RelayIdentity identity, Iterable<String> observationIds) async {
+    final prefs = await SharedPreferences.getInstance();
+    final key = _reviewKey(identity);
+    final ids = (prefs.getStringList(key) ?? []).toSet()
+      ..removeAll(observationIds);
+    if (!await prefs.setStringList(key, ids.toList())) {
+      throw StateError('Could not queue these readings for submission.');
+    }
+  }
+
   /// Real groups only transmit observations confirmed by a person in the app.
   static bool canSubmit(RelayIdentity identity, Observation observation) =>
       identity.demo || (!observation.simulated && observation.nakedEyeConfirmed);
@@ -168,10 +197,13 @@ class RelaySync {
     final self = members.cast<Map>().firstWhere((m) => m['id'] == identity.memberId);
     if (self['excluded'] == true) return;
     final received = (self['received'] as List).cast<String>().toSet();
+    final held = await awaitingReview(identity);
     final client = RelayClient.forIdentity(identity);
     for (final o in local.observations.where((o) => o.observer == identity.tag &&
+        !held.contains(o.id) &&
         !received.contains(o.starId) && canSubmit(identity, o))) {
       await client.submit(identity, o);
+      received.add(o.starId);
     }
   }
 }

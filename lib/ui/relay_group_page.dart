@@ -1,13 +1,129 @@
 import 'dart:async';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:geolocator/geolocator.dart';
+import 'package:qr/qr.dart';
+import 'package:share_plus/share_plus.dart';
 import 'package:url_launcher/url_launcher.dart';
 import '../astronomy/sky.dart';
 import '../protocol/relay_client.dart';
 import 'scroll_cues.dart';
 
 enum GroupEntry { create, join }
+
+class _GroupInvitePage extends StatelessWidget {
+  const _GroupInvitePage({required this.groupCode});
+
+  final String groupCode;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    return Scaffold(
+      appBar: AppBar(title: const Text('Group Created')),
+      body: SafeArea(
+        child: ListView(
+          padding: const EdgeInsets.all(20),
+          children: [
+            Icon(Icons.check_circle_outline, size: 44,
+              color: theme.colorScheme.primary),
+            const SizedBox(height: 16),
+            Card(
+              child: ListTile(
+                title: const Text('Group Code'),
+                subtitle: SelectableText(groupCode,
+                  style: theme.textTheme.headlineMedium),
+                trailing: IconButton(
+                  tooltip: 'Copy code',
+                  icon: const Icon(Icons.copy),
+                  onPressed: () async {
+                    await Clipboard.setData(ClipboardData(text: groupCode));
+                    if (context.mounted) {
+                      ScaffoldMessenger.of(context).showSnackBar(
+                        const SnackBar(content: Text('Group code copied')),
+                      );
+                    }
+                  },
+                ),
+              ),
+            ),
+            Builder(builder: (buttonContext) => OutlinedButton.icon(
+              onPressed: () {
+                final box = buttonContext.findRenderObject() as RenderBox;
+                SharePlus.instance.share(ShareParams(
+                  text: 'Open Shape-ify, choose Join Group, and enter $groupCode.',
+                  subject: 'Shape-ify group invitation',
+                  sharePositionOrigin: box.localToGlobal(Offset.zero) & box.size,
+                ));
+              },
+              icon: const Icon(Icons.share_outlined),
+              label: const Text('Share Code'),
+            )),
+            OutlinedButton.icon(
+              onPressed: () => showDialog<void>(
+                context: context,
+                builder: (context) => AlertDialog(
+                  title: Text('Group Code · $groupCode'),
+                  content: Column(mainAxisSize: MainAxisSize.min, children: [
+                    SizedBox.square(dimension: 176, child: CustomPaint(
+                      painter: _InviteQrPainter(groupCode),
+                    )),
+                    const SizedBox(height: 12),
+                    const Text('Scan the code, then enter it in Join Group.'),
+                  ]),
+                  actions: [
+                    TextButton(onPressed: () => Navigator.pop(context),
+                      child: const Text('Done')),
+                  ],
+                ),
+              ),
+              icon: const Icon(Icons.qr_code),
+              label: const Text('QR Code'),
+            ),
+            const SizedBox(height: 12),
+            const Text('Share this code with your observers to join.'),
+            const SizedBox(height: 20),
+            FilledButton(
+              onPressed: () => Navigator.of(context).pop(),
+              child: const Text('Continue'),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+class _InviteQrPainter extends CustomPainter {
+  const _InviteQrPainter(this.code);
+
+  final String code;
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    final image = QrImage(QrCode(1, QrErrorCorrectLevel.M)..addData(code));
+    final module = size.shortestSide / (image.moduleCount + 8);
+    final paint = Paint()..isAntiAlias = false;
+    canvas.drawRect(Offset.zero & size, paint..color = Colors.white);
+    paint.color = Colors.black;
+    for (var row = 0; row < image.moduleCount; row++) {
+      for (var column = 0; column < image.moduleCount; column++) {
+        if (image.isDark(row, column)) {
+          canvas.drawRect(Rect.fromLTRB(
+            ((column + 4) * module).roundToDouble(),
+            ((row + 4) * module).roundToDouble(),
+            ((column + 5) * module).roundToDouble(),
+            ((row + 5) * module).roundToDouble(),
+          ), paint);
+        }
+      }
+    }
+  }
+
+  @override
+  bool shouldRepaint(_InviteQrPainter oldDelegate) => oldDelegate.code != code;
+}
 
 class RelayGroupPage extends StatefulWidget {
   final double? latitude, longitude;
@@ -188,6 +304,9 @@ class _RelayGroupPageState extends State<RelayGroupPage> {
       );
       if (!mounted) return;
       setState(() => identity = joined);
+      if (master && joined.master) {
+        unawaited(_openInvite(joined.code));
+      }
       if (currentLatitude != null && currentLongitude != null) {
         await RelayClient.forIdentity(
           joined,
@@ -205,6 +324,11 @@ class _RelayGroupPageState extends State<RelayGroupPage> {
       }
     }
   }
+
+  Future<void> _openInvite(String groupCode) =>
+      Navigator.of(context).push<void>(
+        MaterialPageRoute(builder: (_) => _GroupInvitePage(groupCode: groupCode)),
+      );
 
   Future<void> _updateReportedLocation() async {
     final current = identity;
@@ -455,6 +579,21 @@ class _RelayGroupPageState extends State<RelayGroupPage> {
         'reservedMemberIds': reserved,
       }),
     );
+    if (!mounted || error != null || state?['phase'] != 'observing') return;
+    await showDialog<void>(
+      context: context,
+      builder: (context) => AlertDialog(
+        title: const Text('Plan Issued'),
+        content: Text('Group ${current.code}\n\n'
+          '${chosen.stars.map((star) => star.name).join(' · ')}\n\n'
+          'Each observer can see their local window. '
+          '${reserved.length} reserved for a later window.'),
+        actions: [
+          FilledButton(onPressed: () => Navigator.pop(context),
+            child: const Text('Continue')),
+        ],
+      ),
+    );
   }
 
   Future<void> _removeMember(Map site, {bool noWindow = false}) async {
@@ -667,12 +806,23 @@ class _RelayGroupPageState extends State<RelayGroupPage> {
         : data?['published'] != null
         ? 'results'
         : null;
+    final activeMembers = members.where((member) => member['excluded'] != true).toList();
+    final submitted = activeMembers.where((member) =>
+      (member['received'] as List).length == 3).length;
+    final title = current == null ? switch (widget.entry) {
+      GroupEntry.create => 'Create Group',
+      GroupEntry.join => 'Join Group',
+      null => 'Group',
+    } : switch (phase) {
+      'lobby' => 'Group Lobby',
+      'planning' => current.master ? 'Observation Plan' : 'Waiting for the Plan',
+      'observing' => submitted == activeMembers.length && submitted > 0
+        ? 'All Observations Received'
+        : cameraReady ? 'My Star Plan' : 'Group Progress',
+      _ => data?['published'] != null ? 'Group Results' : 'Group',
+    };
     return Scaffold(
-      appBar: AppBar(title: Text(current != null ? 'Group' : switch (widget.entry) {
-        GroupEntry.create => 'Create Group',
-        GroupEntry.join => 'Join Group',
-        null => 'Group',
-      })),
+      appBar: AppBar(title: Text(title)),
       body: SafeArea(
         child: ActionFirstScroll(
           actionId: actionId,
@@ -754,6 +904,11 @@ class _RelayGroupPageState extends State<RelayGroupPage> {
                   'Your tag: ${current.tag} • ${current.master ? 'Organizer' : 'Participant'}',
                 ),
                 Text('Status: $phase'),
+                if (phase == 'observing' && activeMembers.isNotEmpty) ...[
+                  const SizedBox(height: 8),
+                  Text('$submitted of ${activeMembers.length} submitted'),
+                  LinearProgressIndicator(value: submitted / activeMembers.length),
+                ],
                 const SizedBox(height: 8),
                 if (cameraReady)
                   FilledButton.icon(
@@ -912,6 +1067,12 @@ class _RelayGroupPageState extends State<RelayGroupPage> {
                   const Text(
                     'Share the five-letter code. Each participant sends an approximate location automatically.',
                   ),
+                  if (current.master)
+                    OutlinedButton.icon(
+                      onPressed: () => _openInvite(current.code),
+                      icon: const Icon(Icons.share_outlined),
+                      label: const Text('Invite observers'),
+                    ),
                   if (current.master)
                     Text(
                       '${members.length}/12 joined • ${members.where((m) => m['hasSite'] == true).length} locations ready',
