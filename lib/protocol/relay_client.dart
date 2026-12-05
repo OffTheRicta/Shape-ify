@@ -146,6 +146,12 @@ class RelayClient {
 
 /// Reconcile the relay into this phone's local session, where all solvers run.
 class RelaySync {
+  static String _finalKey(RelayIdentity identity) =>
+      'shapeify.final.${identity.code}.${identity.memberId}';
+
+  static Future<bool> resultsAreFinal(RelayIdentity identity) async =>
+      (await SharedPreferences.getInstance()).getBool(_finalKey(identity)) ?? false;
+
   static String _supersededKey(RelayIdentity identity) =>
       'shapeify.superseded.${identity.code}.${identity.memberId}';
 
@@ -206,6 +212,9 @@ class RelaySync {
     }
     final published = state['published'];
     if (published is Map) {
+      if (published['final'] == true) {
+        await (await SharedPreferences.getInstance()).setBool(_finalKey(identity), true);
+      }
       final remote = ExperimentSession.decode(jsonEncode(published));
       local = ExperimentSession(identity.code, local.title,
         [...remote.observations, ...local.observations.where((o) =>

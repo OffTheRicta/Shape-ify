@@ -10,8 +10,11 @@ class ResultPlots extends StatefulWidget {
   final String? sessionId;
   final String? description;
   final ValueChanged<bool>? onWebView;
+  final bool initial3D;
+  final ValueChanged<bool>? onStageChanged;
   const ResultPlots({super.key, required this.stations, required this.onCheckAgain,
-    this.sessionId, this.description, this.onWebView});
+    this.sessionId, this.description, this.onWebView, this.initial3D = false,
+    this.onStageChanged});
   @override State<ResultPlots> createState() => _ResultPlotsState();
 }
 
@@ -61,6 +64,12 @@ class _ResultPlotsState extends State<ResultPlots> {
   List<StationPoint>? fitInput;
   SpatialFit? spatialFit;
 
+  @override
+  void initState() {
+    super.initState();
+    globe = widget.initial3D;
+  }
+
   double get _zoomSliderValue =>
       ((math.log(zoom) / math.ln2 + 2) / 16).clamp(0.0, 1.0);
 
@@ -109,6 +118,10 @@ class _ResultPlotsState extends State<ResultPlots> {
   }
 
   void _showPlot(bool showGlobe) {
+    if (widget.onStageChanged case final change?) {
+      change(showGlobe);
+      return;
+    }
     setState(() {
       globe = showGlobe;
       zoom = 1;
@@ -216,6 +229,7 @@ class _ResultPlotsState extends State<ResultPlots> {
               ? 'Star residuals · yellow 0° to red 15°+'
               : showPlaneDisagreement
                 ? 'Common-plane disagreement · yellow 0° to red 15°+'
+              : globe ? 'Waiting for a fitted station layout'
               : 'Gold marks the selected station',
               textAlign: TextAlign.center,
               style: const TextStyle(fontSize: 10, color: Colors.white,
@@ -248,10 +262,10 @@ class _ResultPlotsState extends State<ResultPlots> {
       if (globe) SwitchListTile(
         key: const Key('all-pairs-toggle'),
         title: const Text('Straight lines between every station'),
-        subtitle: Text('$pairCount ${solved ? 'fitted' : 'reference'} '
-          '${pairCount == 1 ? 'pair' : 'pairs'}'),
+        subtitle: Text(solved ? '$pairCount fitted ${pairCount == 1 ? 'pair' : 'pairs'}'
+          : 'Available once the 3D layout is fitted'),
         value: allPairs,
-        onChanged: (v) => setState(() => allPairs = v)),
+        onChanged: solved ? (v) => setState(() => allPairs = v) : null),
       const Text('Drag to move · pinch to zoom · double-tap to refit'),
       if (!globe && trend != null) Card(child: ListTile(
         title: Text('Ground-angle change (best fit): ${trend.angleDeg.toStringAsFixed(2)}°'),
@@ -312,7 +326,7 @@ class _ResultPlotsState extends State<ResultPlots> {
             'Baseline RMS disagreement ${fit!.baselineRmsM!.toStringAsFixed(1)} m. '
             'Bearing RMS disagreement ${fit.bearingRmsDeg!.toStringAsFixed(1)}°. '
             'Centres are relative to their centroid. The fit assumes no baseline slope or surface.'
-          : 'Flat GPS reference positions. ${fit?.unavailableReason ?? ''}')
+          : fit?.unavailableReason ?? 'Waiting for a fitted station layout.')
         : 'Flat reference projection of stations and original star rays; no measured ground surface is implied.'))),
       if (widget.description != null) ...[
         const SizedBox(height: 8),
@@ -412,7 +426,7 @@ class _CandidatePainter extends CustomPainter {
       canvas.drawLine(Offset(0, i * size.height / 8),
         Offset(size.width, i * size.height / 8), grid);
     }
-    if (stations.isEmpty) return;
+    if (stations.isEmpty || (globe && fit?.centresM == null)) return;
     final coords = _coordinates();
     if (!globe) {
       Offset project(_P3 p) => _flat(p, size);

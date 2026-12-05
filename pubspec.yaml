@@ -1,5 +1,5 @@
 name: roundhound
-version: 0.1.41+45
+version: 0.1.41+46
 description: Phone-only star and ground-angle experiment with a message relay.
 publish_to: none
 environment:
@@ -15,6 +15,7 @@ dependencies:
   shared_preferences: ^2.3.2
   url_launcher: ^6.3.2
   qr: ^3.0.2
+  path_provider: ^2.1.6
 dev_dependencies:
   flutter_test:
     sdk: flutter

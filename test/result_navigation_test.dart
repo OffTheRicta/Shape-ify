@@ -54,7 +54,7 @@ void main() {
     await tester.ensureVisible(find.text('Continue to 3D workspace'));
     await tester.tap(find.text('Continue to 3D workspace'));
     await tester.pump();
-    expect(find.text('Gold marks the selected station'), findsOneWidget);
+    expect(find.text('Waiting for a fitted station layout'), findsOneWidget);
   });
 
   testWidgets('web action reports the currently visible candidate', (tester) async {
@@ -151,7 +151,7 @@ void main() {
     expect(find.text('4.0×'), findsOneWidget);
   });
 
-  testWidgets('3D reference view offers straight line connections', (tester) async {
+  testWidgets('3D connections wait until the stations are fitted', (tester) async {
     await tester.pumpWidget(MaterialApp(home: Scaffold(body: SingleChildScrollView(
       child: ResultPlots(stations: StationLayout.arrange([_sight('A'), _sight('B')]),
         onCheckAgain: () {})))));
@@ -160,13 +160,10 @@ void main() {
     await tester.pump();
     expect(find.textContaining('fit pending'), findsOneWidget);
     expect(find.byKey(const Key('all-pairs-toggle')), findsOneWidget);
-    expect(find.text('1 reference pair'), findsOneWidget);
+    expect(find.text('Available once the 3D layout is fitted'), findsOneWidget);
     final control = tester.widget<SwitchListTile>(
       find.byKey(const Key('all-pairs-toggle')));
-    control.onChanged!(true);
-    await tester.pump();
-    expect(tester.widget<SwitchListTile>(
-      find.byKey(const Key('all-pairs-toggle'))).value, isTrue);
+    expect(control.onChanged, isNull);
   });
 
   testWidgets('step change replaces top action and status updates keep scroll', (tester) async {

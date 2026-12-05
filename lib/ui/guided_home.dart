@@ -47,6 +47,9 @@ class _GuidedHomeState extends State<GuidedHome> with WidgetsBindingObserver {
   Timer? refreshTimer, relayTimer;
   Axis3? gravity, magnetic;
   DeviceDirection? direction;
+  DeviceDirection? steadyAnchor;
+  DateTime? steadySince;
+  bool stable = false;
 
   @override void initState() {
     super.initState();
@@ -367,10 +370,26 @@ class _GuidedHomeState extends State<GuidedHome> with WidgetsBindingObserver {
 
   void _updateDirection() {
     final reading = DeviceOrientation.rearCamera(gravity, magnetic);
-    if (reading != null && mounted && aiming) setState(() => direction = reading);
+    if (reading == null || !mounted || !aiming) return;
+    final now = DateTime.now();
+    final anchor = steadyAnchor;
+    if (anchor == null ||
+        (anchor.altitudeDeg - reading.altitudeDeg).abs() > .8 ||
+        SkyGuide.angularDelta(anchor.magneticAzimuthDeg,
+          reading.magneticAzimuthDeg).abs() > .8) {
+      steadyAnchor = reading;
+      steadySince = now;
+    }
+    setState(() {
+      direction = reading;
+      stable = now.difference(steadySince!) >= const Duration(milliseconds: 700);
+    });
   }
 
   Future<void> _stopCamera() async {
+    steadyAnchor = null;
+    steadySince = null;
+    stable = false;
     await accelerometerSubscription?.cancel();
     await magnetometerSubscription?.cancel();
     accelerometerSubscription = null;
@@ -497,7 +516,21 @@ class _GuidedHomeState extends State<GuidedHome> with WidgetsBindingObserver {
         HomePage(latitude: position?.latitude, longitude: position?.longitude,
           station: observer)));
     final current = await SessionRepository.active();
-    if (mounted) setState(() { session = current; _updateTargets(); });
+    final activeRelay = await RelayStore.read();
+    if (mounted) {
+      setState(() {
+        session = current;
+        if (relay?.memberId != activeRelay?.memberId) {
+          relay = activeRelay;
+          receivedStars = {};
+          heldReadings = {};
+          supersededReadings = {};
+          completed = false;
+          error = null;
+        }
+        _updateTargets();
+      });
+    }
   }
 
   Future<void> _openWebResults() async {
@@ -658,9 +691,11 @@ class _GuidedHomeState extends State<GuidedHome> with WidgetsBindingObserver {
         Padding(padding: const EdgeInsets.fromLTRB(14, 8, 14, 4),
           child: Column(children: [
             Text(reading == null ? 'Waiting for motion and compass sensors…'
-                : guide.isEmpty ? 'Centre the star and hold steady' : guide.join(' · '),
+                : guide.isNotEmpty ? guide.join(' · ')
+                : stable ? 'Steady · Confirm the star by eye'
+                  : 'Centre the star and hold steady',
               textAlign: TextAlign.center,
-              style: TextStyle(color: reading != null && guide.isEmpty
+              style: TextStyle(color: reading != null && stable && guide.isEmpty
                 ? const Color(0xFFB2EE77) : Colors.white)),
             const SizedBox(height: 4),
             Text('Confirm the star by eye. The compass guide is approximate.',
@@ -711,13 +746,17 @@ class _GuidedHomeState extends State<GuidedHome> with WidgetsBindingObserver {
         : !sharedStarsVisibleNow ? 'Waiting for all three stars to reach usable elevations.'
         : null;
 
-    Widget check(String label, String value, bool? ready) => ListTile(
-      dense: true,
-      leading: Icon(ready == true ? Icons.check_circle
-        : ready == false ? Icons.error_outline : Icons.radio_button_unchecked,
-        size: 20, color: ready == true ? const Color(0xff91dd56) : null),
-      title: Text(label),
-      subtitle: Text(value),
+    Widget check(String label, String value, bool? ready) => Padding(
+      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 9),
+      child: Row(children: [
+        Icon(ready == true ? Icons.check_circle
+          : ready == false ? Icons.error_outline : Icons.radio_button_unchecked,
+          size: 18, color: ready == true ? const Color(0xff91dd56) : null),
+        const SizedBox(width: 8),
+        Expanded(child: Text(label, style: theme.textTheme.bodyMedium)),
+        Expanded(child: Text(value, textAlign: TextAlign.end,
+          style: theme.textTheme.bodySmall)),
+      ]),
     );
 
     return ListView(
@@ -744,6 +783,7 @@ class _GuidedHomeState extends State<GuidedHome> with WidgetsBindingObserver {
           check('Motion and compass', motionAvailable == null ? 'Unchecked'
             : motionAvailable! ? 'Responding' : 'Unavailable', motionAvailable),
           check('Heading', 'Magnetic · uncalibrated', null),
+          check('Stability', 'Checked in the camera view', null),
           check('Target stars', plan?.stars.join(' · ') ?? 'Awaiting selection',
             plan == null ? null : true),
         ])),

@@ -10,7 +10,6 @@ import '../astronomy/sky.dart';
 import '../protocol/group_plan.dart';
 import '../measurement/observation.dart';
 import '../protocol/relay_client.dart';
-import 'scroll_cues.dart';
 
 enum GroupEntry { create, join }
 
@@ -207,6 +206,8 @@ class _RelayGroupPageState extends State<RelayGroupPage> {
   bool busy = false;
   bool finding = false;
   bool refreshing = false;
+  bool revisingPlan = false;
+  bool? showProgress;
   double? currentLatitude, currentLongitude;
   DistributedSkyPlan? search;
   Object? searchRevision;
@@ -697,20 +698,39 @@ class _RelayGroupPageState extends State<RelayGroupPage> {
       }),
     );
     if (!mounted || error != null || state?['phase'] != 'observing') return;
-    await showDialog<void>(
-      context: context,
-      builder: (context) => AlertDialog(
-        title: const Text('Plan Issued'),
-        content: Text('Group ${current.code}\n\n'
-          '${chosen.stars.map((star) => star.name).join(' · ')}\n\n'
-          'Each observer can see their local window. '
-          '${reserved.length} reserved for a later window.'),
-        actions: [
-          FilledButton(onPressed: () => Navigator.pop(context),
-            child: const Text('Continue')),
-        ],
-      ),
+    setState(() => revisingPlan = false);
+    final settings = GroupSettings.fromJson(state?['settings'] as Map?);
+    final observe = await Navigator.of(context).push<bool>(
+      MaterialPageRoute(builder: (context) => Scaffold(
+        appBar: AppBar(title: const Text('Plan Issued')),
+        body: SafeArea(child: ListView(
+          padding: const EdgeInsets.all(16),
+          children: [
+            const Icon(Icons.send_rounded, size: 46),
+            Text(current.code, textAlign: TextAlign.center,
+              style: Theme.of(context).textTheme.titleLarge),
+            const SizedBox(height: 12),
+            Card(child: Column(children: [
+              const ListTile(leading: Icon(Icons.check_circle_outline),
+                title: Text('Observation plan sent')),
+              ListTile(leading: const Icon(Icons.star_outline),
+                title: Text(chosen.stars.map((star) => star.name).join(' · '))),
+              ListTile(leading: const Icon(Icons.schedule),
+                title: Text(reserved.isEmpty ? 'All observers have a window'
+                  : '${reserved.length} reserved for later windows')),
+              ListTile(leading: const Icon(Icons.sensors),
+                title: Text(settings.measurementLabel)),
+              const ListTile(leading: Icon(Icons.straighten),
+                title: Text(GroupSettings.distanceLabel)),
+            ])),
+            const SizedBox(height: 12),
+            FilledButton(onPressed: () => Navigator.pop(context, true),
+              child: const Text('Begin My Observations')),
+          ],
+        )),
+      )),
     );
+    if (observe == true && mounted) Navigator.pop(context, true);
   }
 
   Future<void> _removeMember(Map site, {bool noWindow = false}) async {
@@ -899,35 +919,73 @@ class _RelayGroupPageState extends State<RelayGroupPage> {
         current != null &&
         current.master &&
         phase == 'observing' &&
-        plan?['distributed'] != true &&
+        (plan?['distributed'] != true || data?['canFinalizeDistributed'] == true) &&
+        members.where((m) => m['excluded'] != true).length >= 3 &&
         members.every(
           (m) =>
               m['excluded'] == true ||
               ((m['received'] as List).length == 3 &&
                   m['acknowledged'] == true),
         );
-    final actionId = current == null
-        ? 'create-group'
-        : cameraReady
-        ? 'camera'
-        : phase == 'lobby' && current.master
-        ? 'begin'
-        : (phase == 'planning' || canReplan) && current.master
-        ? (searchResult == null
-              ? 'find'
-              : blockedSites.isNotEmpty || !searchResult.openingReady
-              ? 'resolve-plan'
-              : 'send-plan')
-        : pendingAck.isNotEmpty
-        ? 'ack-${pendingAck.first['id']}'
-        : publishReady
-        ? 'publish'
-        : data?['published'] != null
-        ? 'results'
-        : null;
+    final published = data?['published'] as Map?;
+    final showPlanEditor = current?.master == true &&
+        (phase == 'planning' || (canReplan && revisingPlan));
+    final showParticipantPlan = !allThreeReceived &&
+        (showProgress == false ||
+          (showProgress == null && (cameraReady || current?.master == false)));
+    final localizations = MaterialLocalizations.of(context);
+    String formatLocal(DateTime utc) {
+      final local = utc.toLocal();
+      return '${localizations.formatShortDate(local)} · '
+          '${localizations.formatTimeOfDay(TimeOfDay.fromDateTime(local))}';
+    }
+
+    String formatWindow(DateTime start, DateTime end) =>
+        '${formatLocal(start)} – ${formatLocal(end)}';
+
+    Widget section(String title, List<Widget> contents) => Card(
+      child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+        Padding(
+          padding: const EdgeInsets.fromLTRB(14, 12, 14, 4),
+          child: Text(title, style: Theme.of(context).textTheme.titleSmall),
+        ),
+        ...contents,
+      ]),
+    );
+
+    Widget memberRow(Map member, {required bool showReadings}) {
+      final count = (member['received'] as List).length;
+      final self = member['id'] == current?.memberId;
+      final acknowledged = member['acknowledged'] == true;
+      final ready = showReadings ? count == 3 : member['hasSite'] == true;
+      final status = member['excluded'] == true ? 'Excluded'
+          : !showReadings ? (ready ? 'Location ready' : 'Waiting for location')
+          : acknowledged ? 'Acknowledged'
+          : ready ? 'Submitted · awaiting review'
+          : member['reserved'] == true ? 'Reserved · later window'
+          : '$count / 3 readings received';
+      final canRemove = current?.master == true && !self && count == 0 &&
+          ['lobby', 'planning', 'observing'].contains(phase);
+      return Card(child: ListTile(
+        dense: true,
+        leading: Icon(ready ? Icons.check_circle : Icons.radio_button_unchecked,
+          color: ready ? const Color(0xff91dd56) : null),
+        title: Text('${member['tag']}${self ? ' (you)' : ''}'),
+        subtitle: Text(status),
+        trailing: canRemove ? IconButton(
+          tooltip: 'Remove member', icon: const Icon(Icons.person_remove_outlined),
+          onPressed: busy || finding ? null : () => _removeMember({
+            'memberId': member['id'], 'station': member['tag'],
+          }),
+        ) : null,
+      ));
+    }
     final activeMembers = members.where((member) => member['excluded'] != true).toList();
     final submitted = activeMembers.where((member) =>
       (member['received'] as List).length == 3).length;
+    final needsReview = activeMembers.where((member) =>
+      (member['received'] as List).length == 3 &&
+      member['acknowledged'] != true).length;
     final title = current == null ? switch (widget.entry) {
       GroupEntry.create => 'Create Group',
       GroupEntry.join => 'Join Group',
@@ -935,18 +993,17 @@ class _RelayGroupPageState extends State<RelayGroupPage> {
     } : switch (phase) {
       'lobby' => 'Group Lobby',
       'planning' => current.master ? 'Observation Plan' : 'Waiting for the Plan',
-      'observing' => submitted == activeMembers.length && submitted > 0
-        ? 'All Observations Received'
-        : cameraReady ? 'My Star Plan' : 'Group Progress',
+      'observing' => showPlanEditor ? 'Observation Plan'
+        : submitted == activeMembers.length && submitted > 0
+          ? 'All Observations Received'
+          : showParticipantPlan ? 'My Star Plan' : 'Group Progress',
       _ => data?['published'] != null ? 'Group Results' : 'Group',
     };
     return Scaffold(
       appBar: AppBar(title: Text(title)),
       body: SafeArea(
-        child: ActionFirstScroll(
-          actionId: actionId,
-          builder: (scrollController) => ListView(
-            controller: scrollController,
+        child: ListView(
+            key: ValueKey(title),
             padding: const EdgeInsets.fromLTRB(16, 16, 16, 36),
             children: [
               if (current == null || phase == 'lobby' || phase == 'planning')
@@ -961,8 +1018,10 @@ class _RelayGroupPageState extends State<RelayGroupPage> {
                   },
                 ),
                 if (!demo)
-                  const Text(
-                    'Real observations are retained for the public Shape-ify collection. Locations are used for calculations; the public display deliberately shifts station positions.',
+                  const Padding(
+                    padding: EdgeInsets.symmetric(vertical: 8),
+                    child: Text('Real observations join the public collection. '
+                      'The public map shifts station locations.'),
                   ),
                 if (widget.entry == GroupEntry.create) ...[
                   TextField(controller: groupName, maxLength: 50,
@@ -1040,313 +1099,167 @@ class _RelayGroupPageState extends State<RelayGroupPage> {
                   ],
                 ),
               ] else ...[
-                SelectableText(
-                  groupSettings.name.isEmpty ? 'Group ${current.code}'
-                    : '${groupSettings.name} · ${current.code}',
-                  style: Theme.of(context).textTheme.headlineMedium,
-                ),
-                Text(
-                  'Your tag: ${current.tag} • ${current.master ? 'Organizer' : 'Participant'}',
-                ),
-                Text('Status: $phase'),
-                Text('${groupSettings.measurementLabel} · ${GroupSettings.distanceLabel}'),
-                if (phase == 'observing' && activeMembers.isNotEmpty) ...[
-                  const SizedBox(height: 8),
-                  Text('$submitted of ${activeMembers.length} submitted'),
-                  LinearProgressIndicator(value: submitted / activeMembers.length),
-                ],
-                const SizedBox(height: 8),
-                if (cameraReady)
-                  FilledButton.icon(
-                    onPressed: busy ? null : () => Navigator.pop(context, true),
-                    icon: const Icon(Icons.camera_alt_outlined),
-                    label: const Text('Start star observations'),
-                  )
-                else if (phase == 'lobby' && current.master)
-                  FilledButton(
-                    onPressed: busy || !allReady
-                        ? null
-                        : () => _perform(
-                            () => RelayClient.forIdentity(
-                              current,
-                            ).action(current, 'begin'),
-                          ),
-                    child: const Text('Begin and find shared stars'),
-                  )
-                else if ((phase == 'planning' || canReplan) &&
-                    current.master) ...[
-                  if (searchResult == null)
-                    FilledButton(
-                      onPressed: finding ? null : _find,
-                      child: Text(
-                        finding
-                            ? 'Checking each participant’s sky…'
-                            : 'Find stars and individual windows',
-                      ),
-                    )
-                  else if (blockedSites.isNotEmpty ||
-                      !searchResult.openingReady) ...[
-                    if (!searchResult.openingReady)
-                      Text(
-                        'Not ready to go: fewer '
-                        'than 60% of this group (minimum three) can use these stars '
-                        'in the next 30 minutes.',
-                      ),
-                    if (searchResult.nextOpeningUtc != null)
-                      Text(
-                        'Possible group opening to recheck: '
-                        '${searchResult.nextOpeningUtc!.toLocal()}',
-                      ),
-                    if (blockedSites.isNotEmpty)
-                      Text(
-                        '${blockedSites.length} participant(s) have no window '
-                        'for these stars within 48 hours. You may remove them '
-                        'and search again, or wait for a different star set.',
-                      ),
-                    for (final site in blockedSites)
-                      FilledButton.icon(
-                        onPressed: busy || finding
-                            ? null
-                            : () => _removeMember(site, noWindow: true),
-                        icon: const Icon(Icons.person_remove_outlined),
-                        label: Text('Remove ${site['station']} (no window)'),
-                      ),
-                    OutlinedButton(
-                      onPressed: busy || finding ? null : _find,
-                      child: const Text('Recheck sky windows'),
-                    ),
-                  ] else
-                    FilledButton(
-                      onPressed: busy ? null : () => _sendPlan(searchResult),
-                      child: Text(
-                        searchResult.reservedAt(now).isEmpty
-                            ? 'Send three-star plan to everyone'
-                            : 'Reserve later observers and send the plan',
-                      ),
-                    ),
-                ] else if (pendingAck.isNotEmpty)
-                  FilledButton(
-                    onPressed: busy
-                        ? null
-                        : () => _reviewStation(current, pendingAck.first),
-                    child: Text('Review ${pendingAck.first['tag']}'),
-                  )
-                else if (publishReady)
-                  FilledButton(
-                    onPressed: busy
-                        ? null
-                        : () => _perform(
-                            () => RelayClient.forIdentity(
-                              current,
-                            ).action(current, 'publish'),
-                          ),
-                    child: const Text('Send completed results to everyone'),
-                  )
-                else if (data?['published'] != null)
-                  FilledButton.icon(
-                    onPressed: () => Navigator.pop(context, false),
-                    icon: const Icon(Icons.insights_outlined),
-                    label: const Text('View results'),
-                  )
-                else if (phase == 'lobby' && !current.master)
-                  const Text('Waiting for the organizer to begin.'),
-                if (data?['published'] != null)
-                  OutlinedButton.icon(
-                    onPressed: () => _openWebResults(current.code),
-                    icon: const Icon(Icons.open_in_new),
-                    label: const Text('View results on website'),
-                  ),
-                if (!demo && current.master && data?['archive'] == 'pending')
-                  OutlinedButton.icon(
-                    onPressed: busy
-                        ? null
-                        : () => _perform(
-                            () => RelayClient.forIdentity(
-                              current,
-                            ).action(current, 'archive'),
-                          ),
-                    icon: const Icon(Icons.cloud_upload_outlined),
-                    label: const Text('Retry website upload'),
-                  ),
+                Text(current.code, textAlign: TextAlign.center,
+                  style: Theme.of(context).textTheme.titleLarge),
+                if (groupSettings.name.isNotEmpty)
+                  Text(groupSettings.name, textAlign: TextAlign.center),
                 const SizedBox(height: 12),
-                if (ownSite != null)
-                  Text(
-                    'Your reported GPS: ${(ownSite['latitude'] as num).toStringAsFixed(3)}°, '
-                    '${(ownSite['longitude'] as num).toStringAsFixed(3)}°',
-                  ),
-                if (['lobby', 'planning', 'observing'].contains(phase) &&
-                    received == 0 &&
-                    members.every((m) => (m['received'] as List).isEmpty))
-                  TextButton.icon(
-                    onPressed: busy ? null : _updateReportedLocation,
-                    icon: const Icon(Icons.my_location_outlined),
-                    label: const Text('Refresh this phone’s reported GPS'),
-                  ),
-                if (current.master && sitesData.isNotEmpty) ...[
-                  const Text(
-                    'Reported station locations (rounded to about 2 km):',
-                  ),
-                  for (final site in sitesData)
-                    Text(
-                      '${site['station']}: ${(site['latitude'] as num).toStringAsFixed(3)}°, '
-                      '${(site['longitude'] as num).toStringAsFixed(3)}° · '
-                      '${SkyGuide.sunAltitude((site['latitude'] as num).toDouble(), (site['longitude'] as num).toDouble(), now) < -8 ? 'dark now' : 'not dark now'}',
-                    ),
-                ],
-                if (phase == 'observing' && plan != null) ...[
-                  if (allThreeReceived)
-                    const Text(
-                      'All three readings received. Results update as the group submits.',
-                    )
-                  else if (!cameraReady)
-                    const Text(
-                      'Observations open during your scheduled sky window.',
-                    ),
-                ],
                 if (phase == 'lobby') ...[
-                  const Text(
-                    'Share the five-letter code. Each participant sends an approximate location automatically.',
-                  ),
-                  if (current.master)
-                    OutlinedButton.icon(
-                      onPressed: () => _openInvite(current.code),
-                      icon: const Icon(Icons.share_outlined),
-                      label: const Text('Invite observers'),
-                    ),
-                  if (current.master)
-                    Text(
-                      '${members.length}/${groupSettings.targetSize ?? 12} joined • '
-                      '${members.where((m) => m['hasSite'] == true).length} locations ready',
-                    ),
-                ],
-                if ((phase == 'planning' || canReplan) && current.master) ...[
-                  const Text(
-                    'Check everyone now, then every five minutes. If no full-group opening is available in 30 minutes, try 90%, 80%, 70%, then 60% (at least three). Others keep later chances with the same stars.',
-                  ),
-                  if (searchResult != null) ...[
-                    Text(
-                      'Shared stars: ${searchResult.stars.map((s) => s.name).join(' • ')}',
-                    ),
-                    const Text(
-                      'Named catalogue stars, visual magnitude +2.5 or brighter. Confirm them by eye before recording.',
-                    ),
-                    for (var i = 0; i < sitesData.length; i++) ...[
-                      if (searchResult.windows[i].isEmpty) ...[
-                        Text(
-                          '${sitesData[i]['station']}: no window for these '
-                          'shared stars within 48 hours.',
-                        ),
-                        Text(
-                          blockedCanSeeOtherStars[sitesData[i]['memberId']] ==
-                                  true
-                              ? 'Other suitable stars are visible there soon.'
-                              : 'No suitable three-star set there in the next 30 minutes.',
-                        ),
-                      ] else
-                        Text(
-                          '${sitesData[i]['station']}: '
-                          '${searchResult.windows[i].first.startUtc.toLocal()} – '
-                          '${searchResult.windows[i].first.endUtc.toLocal()}'
-                          '${searchResult.windows[i].first.startUtc.difference(now) > const Duration(hours: 12) ? ' · later chance' : ''}',
-                        ),
-                    ],
-                    if (searchResult.openingReady && blockedSites.isEmpty)
-                      Text(
-                        searchResult.reservedAt(now).isEmpty
-                            ? 'Everyone has a usable window now.'
-                            : '${searchResult.reservedAt(now).length} participant(s) are waiting for their scheduled windows.',
-                      ),
-                  ] else if (!finding && searchResult == null)
-                    const Text(
-                      'Find today’s group opening, then later chances for members who miss it.',
-                    ),
-                ],
-                if (phase == 'planning' && !current.master)
-                  const Text(
-                    'Organizer is selecting the three shared stars. This screen will update automatically.',
-                  ),
-                if (plan != null) ...[
-                  Text('Shared stars: ${(plan['stars'] as List).join(' • ')}'),
-                  if (plan['distributed'] == true) ...[
-                    Text(
-                      'Submit within 48 hours: deadline ${DateTime.parse(plan['deadlineUtc'] as String).toLocal()}',
-                    ),
-                    for (final window in ownWindows)
-                      Text(
-                        'Your sky window: ${DateTime.parse(window['startUtc'] as String).toLocal()} – '
-                        '${DateTime.parse(window['endUtc'] as String).toLocal()}',
-                      ),
-                    if (ownMembers.isNotEmpty &&
-                        ownMembers.first['reserved'] == true)
-                      const Text(
-                        'Reserved • You are still in the group and your three measurements are required. Your observing window has not opened yet. Return in the window above. You will receive the interim result; you may also leave and start a new group.',
-                      ),
-                    if (ownMembers.isNotEmpty &&
-                        ownMembers.first['reserved'] != true)
-                      const Text(
-                        'Some members are outside the current dark window. Their measurements will be added as they arrive. You and reserved members receive an interim result when three stations finish. Everyone receives the final result within 48 hours.',
-                      ),
+                  Text('${members.length}${groupSettings.targetSize == null ? '' : ' / ${groupSettings.targetSize}'} joined',
+                    style: Theme.of(context).textTheme.titleMedium),
+                  for (final member in members)
+                    memberRow(member, showReadings: false),
+                  if (groupSettings.targetSize case final int target)
+                    for (var i = members.length; i < target; i++)
+                      const ListTile(dense: true, leading: Icon(Icons.radio_button_unchecked),
+                        title: Text('Waiting for observer…')),
+                  if (current.master) ...[
+                    OutlinedButton.icon(onPressed: () => _openInvite(current.code),
+                      icon: const Icon(Icons.share_outlined), label: const Text('Invite Observers')),
+                    if (!allReady)
+                      Text('Planning opens once ${groupSettings.minimumObservers} observers join and everyone reports a location.'),
+                    FilledButton(onPressed: busy || !allReady ? null : () => _perform(
+                      () => RelayClient.forIdentity(current).action(current, 'begin')),
+                      child: const Text('Plan Observation')),
                   ] else
-                    Text(
-                      'Observation window: ${(DateTime.parse(plan['targetUtc'] as String)).toLocal()} (±45 minutes)',
+                    const Text('Waiting for the organiser to begin.'),
+                ] else if (showPlanEditor) ...[
+                  if (searchResult == null) ...[
+                    const Text('Find three shared stars and an observing window for each station.'),
+                    FilledButton(onPressed: finding || busy ? null : _find,
+                      child: Text(finding ? 'Checking skies…' : 'Find Shared Stars')),
+                  ] else ...[
+                    section('Suggested Stars', [
+                      for (final star in searchResult.stars)
+                        ListTile(dense: true, leading: const Icon(Icons.star_outline),
+                          title: Text(star.name)),
+                    ]),
+                    section('Observation Windows', [
+                      for (var i = 0; i < sitesData.length; i++)
+                        ListTile(
+                          dense: true,
+                          leading: const Icon(Icons.schedule),
+                          title: Text('${sitesData[i]['station']}'),
+                          subtitle: Text(searchResult.windows[i].isEmpty
+                            ? (blockedCanSeeOtherStars[sitesData[i]['memberId']] == true
+                              ? 'No window for these stars. Other stars may be visible.'
+                              : 'No window for these stars within 48 hours.')
+                            : formatWindow(searchResult.windows[i].first.startUtc,
+                                searchResult.windows[i].first.endUtc)),
+                        ),
+                    ]),
+                    if (!searchResult.openingReady)
+                      const Text('Need at least 60% of observers, with a minimum of three, within 30 minutes.'),
+                    if (searchResult.nextOpeningUtc case final DateTime next)
+                      Text('Possible opening · ${formatLocal(next)}'),
+                    for (final site in blockedSites)
+                      OutlinedButton.icon(onPressed: busy || finding ? null
+                        : () => _removeMember(site, noWindow: true),
+                        icon: const Icon(Icons.person_remove_outlined),
+                        label: Text('Remove ${site['station']} (no window)')),
+                    if (searchResult.openingReady && blockedSites.isEmpty)
+                      FilledButton(
+                        onPressed: busy || finding ? null : () => _sendPlan(searchResult),
+                        child: const Text('Confirm & Send Plan'),
+                      )
+                    else
+                      FilledButton(onPressed: busy || finding ? null : _find,
+                        child: const Text('Recheck Sky Windows')),
+                  ],
+                  if (phase == 'observing')
+                    TextButton(onPressed: finding ? null : () => setState(() => revisingPlan = false),
+                      child: const Text('Back to Group Progress')),
+                ] else if (phase == 'planning') ...[
+                  const Card(child: ListTile(leading: Icon(Icons.hourglass_top),
+                    title: Text('Waiting for the Plan'),
+                    subtitle: Text('Your organiser is choosing three shared stars.'))),
+                ] else if (phase == 'observing' || published != null) ...[
+                  if (showParticipantPlan && plan != null) ...[
+                    section('Target Stars', [
+                      for (final name in (plan['stars'] as List))
+                        ListTile(dense: true, leading: const Icon(Icons.star_outline),
+                          title: Text('$name')),
+                    ]),
+                    section('Your Observation Window', [
+                      if (plan['distributed'] == true)
+                        for (final window in ownWindows)
+                          ListTile(dense: true, title: Text(formatWindow(
+                            DateTime.parse(window['startUtc'] as String),
+                            DateTime.parse(window['endUtc'] as String)))),
+                      if (plan['distributed'] != true)
+                        ListTile(dense: true, title: Text(
+                          '${formatLocal(DateTime.parse(plan['targetUtc'] as String))} (±45 min)')),
+                    ]),
+                    Text('${groupSettings.measurementLabel} · ${GroupSettings.distanceLabel}'),
+                    if (!cameraReady)
+                      Text((plan['excludedStations'] as List).contains(current.tag)
+                        ? 'Your station is outside this plan.'
+                        : 'Capture opens in your window when the three stars are visible.'),
+                    FilledButton(
+                      onPressed: busy || !cameraReady ? null : () => Navigator.pop(context, true),
+                      child: const Text('Prepare to Observe'),
                     ),
-                  if ((plan['excludedStations'] as List).contains(current.tag))
-                    const Text(
-                      'Your location is outside this dark-sky window.',
-                    ),
-                ],
-                if (phase == 'observing') ...[
-                  if (current.master)
-                    Text(
-                      '$received readings received. Confirm each station after all three arrive.',
-                    ),
-                  if (current.master && plan?['distributed'] == true)
-                    const Text(
-                      'Results update as observations arrive. Later observers remain in the group until the 48-hour deadline.',
-                    ),
-                ],
-                if (data?['published'] != null)
-                  const Text(
-                    'Group readings are on this phone. Open Results; the group will update as more participants submit.',
-                  ),
-                for (final member in members)
-                  ListTile(
-                    dense: true,
-                    title: Text('${member['tag']}'),
-                    titleTextStyle: member['reserved'] == true
-                        ? TextStyle(
-                            color: Theme.of(
-                              context,
-                            ).colorScheme.onSurface.withValues(alpha: 0.45),
-                          )
-                        : null,
-                    subtitle: Text(
-                      member['hasSite'] == true
-                          ? '${member['reserved'] == true ? 'Reserved · waiting for sky window · ' : ''}'
-                                '${(member['received'] as List).length}/3 stars received${member['acknowledged'] == true ? ' • acknowledged' : ''}'
-                          : 'Waiting for approximate location',
-                    ),
-                    trailing:
-                        current.master &&
-                            [
-                              'lobby',
-                              'planning',
-                              'observing',
-                            ].contains(phase) &&
-                            (member['received'] as List).isEmpty &&
-                            member['id'] != current.memberId
-                        ? IconButton(
-                            tooltip: 'Remove member',
-                            icon: const Icon(Icons.person_remove_outlined),
-                            onPressed: busy || finding
-                                ? null
-                                : () => _removeMember({
-                                    'memberId': member['id'],
-                                    'station': member['tag'],
-                                  }),
-                          )
-                        : null,
-                  ),
+                    TextButton(onPressed: () => setState(() => showProgress = true),
+                      child: const Text('View Group Progress')),
+                  ] else ...[
+                    if (activeMembers.isNotEmpty) ...[
+                      Text('$submitted / ${activeMembers.length} submitted',
+                        style: Theme.of(context).textTheme.titleMedium),
+                      const SizedBox(height: 6),
+                      LinearProgressIndicator(value: submitted / activeMembers.length),
+                      const SizedBox(height: 8),
+                    ],
+                    if (submitted > 0 && submitted == activeMembers.length)
+                      section('Observation Summary', [
+                        ListTile(dense: true, title: const Text('Observations'),
+                          trailing: Text('${submitted * 3}')),
+                        ListTile(dense: true, title: const Text('Locations'),
+                          trailing: Text('${activeMembers.where((m) => m['hasSite'] == true).length}')),
+                        ListTile(dense: true, title: const Text('Quality review'),
+                          subtitle: Text(needsReview == 0
+                            ? 'All stations acknowledged'
+                            : '$needsReview station(s) awaiting review')),
+                      ]),
+                    for (final member in members)
+                      memberRow(member, showReadings: true),
+                    if (pendingAck.isNotEmpty)
+                      FilledButton(onPressed: busy ? null : () => _reviewStation(current, pendingAck.first),
+                        child: const Text('Review Observation Quality'))
+                    else if (publishReady)
+                      FilledButton(onPressed: busy ? null : () => _perform(
+                        () => RelayClient.forIdentity(current).action(current, 'publish')),
+                        child: const Text('Process Results'))
+                    else if (published != null)
+                      FilledButton(onPressed: () => Navigator.pop(context, false),
+                        child: Text(published['final'] == true ? 'View Results' : 'View Interim Results')),
+                    if (allThreeReceived && published == null)
+                      const Text('Relay received all three of your readings.'),
+                    if (!allThreeReceived && phase == 'observing')
+                      TextButton(onPressed: () => setState(() => showProgress = false),
+                        child: const Text('My Star Plan')),
+                    if (plan?['distributed'] == true && plan?['deadlineUtc'] is String &&
+                        published?['final'] != true)
+                      Text('Observation deadline · ${formatLocal(DateTime.parse(plan!['deadlineUtc'] as String))}'),
+                    if (canReplan && current.master)
+                      TextButton(onPressed: () => setState(() => revisingPlan = true),
+                        child: const Text('Recheck Observation Plan')),
+                  ],
+                  if (published != null)
+                    TextButton.icon(onPressed: () => _openWebResults(current.code),
+                      icon: const Icon(Icons.open_in_new), label: const Text('View Results on Website')),
+                  if (!demo && current.master && data?['archive'] == 'pending')
+                    TextButton.icon(onPressed: busy ? null : () => _perform(
+                      () => RelayClient.forIdentity(current).action(current, 'archive')),
+                      icon: const Icon(Icons.cloud_upload_outlined),
+                      label: const Text('Retry website upload')),
+                ] else
+                  const Text('Connecting to the group…'),
+                if (['lobby', 'planning', 'observing'].contains(phase) &&
+                    members.every((member) => (member['received'] as List).isEmpty))
+                  TextButton.icon(onPressed: busy ? null : _updateReportedLocation,
+                    icon: const Icon(Icons.my_location_outlined),
+                    label: Text(ownSite == null ? 'Report My Location' : 'Refresh My Location')),
+
                 TextButton(
                   onPressed: busy ? null : _refresh,
                   child: const Text('Refresh'),
@@ -1377,7 +1290,6 @@ class _RelayGroupPageState extends State<RelayGroupPage> {
                   style: TextStyle(color: Theme.of(context).colorScheme.error),
                 ),
             ],
-          ),
         ),
       ),
     );
