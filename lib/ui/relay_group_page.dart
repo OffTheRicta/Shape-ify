@@ -405,7 +405,7 @@ class _RelayGroupPageState extends State<RelayGroupPage> {
         .where((record) => record['observer'] == member['tag'])
         .map((record) => Observation.fromJson(Map<String, dynamic>.from(record)))
         .toList();
-    final approved = await showDialog<bool>(
+    final choice = await showDialog<String>(
       context: context,
       builder: (context) => AlertDialog(
         title: Text('Quality Review · ${member['tag']}'),
@@ -428,16 +428,21 @@ class _RelayGroupPageState extends State<RelayGroupPage> {
           ],
         )),
         actions: [
-          TextButton(onPressed: () => Navigator.pop(context, false),
+          TextButton(onPressed: () => Navigator.pop(context),
             child: const Text('Back')),
-          FilledButton(onPressed: () => Navigator.pop(context, true),
+          if (state?['reobservation'] == true && member['simulatedParticipant'] != true)
+            OutlinedButton(
+              onPressed: () => Navigator.pop(context, 'reobserve'),
+              child: const Text('Request New Readings'),
+            ),
+          FilledButton(onPressed: () => Navigator.pop(context, 'ack'),
             child: const Text('Acknowledge readings')),
         ],
       ),
     );
-    if (approved == true && mounted) {
+    if (choice != null && mounted && identity?.memberId == current.memberId) {
       await _perform(() => RelayClient.forIdentity(current).action(
-        current, 'ack', {'memberId': member['id']},
+        current, choice, {'memberId': member['id']},
       ));
     }
   }

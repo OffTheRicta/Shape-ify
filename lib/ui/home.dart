@@ -27,6 +27,7 @@ class HomePage extends StatefulWidget {
 class _HomePageState extends State<HomePage> {
   ExperimentSession? session;
   RelayIdentity? relay;
+  Set<String> superseded = {};
   bool arrows = true, exportConsent = false;
   int selected = 0;
   @override void initState() { super.initState(); _load(); }
@@ -34,7 +35,15 @@ class _HomePageState extends State<HomePage> {
     try {
       final current = await SessionRepository.active();
       final activeRelay = await RelayStore.read();
-      if (mounted) setState(() { session = current; relay = activeRelay; });
+      final replaced = activeRelay == null ? <String>{}
+          : await RelaySync.supersededReadings(activeRelay);
+      if (mounted) {
+        setState(() {
+          session = current;
+          relay = activeRelay;
+          superseded = replaced;
+        });
+      }
     } catch (_) {
       if (mounted) setState(() => session = ExperimentSession(const Uuid().v4(), 'Star angle experiment', []));
     }
@@ -128,10 +137,11 @@ class _HomePageState extends State<HomePage> {
   Future<void> _exportGroupCsv(ExperimentSession group, BuildContext context) async {
     String cell(Object value) => '"${value.toString().replaceAll('"', '""')}"';
     final csv = [
-      'observer,star,utc,elevation_deg,azimuth_deg,heading_reference,uncertainty_deg,simulated',
+      'observer,star,utc,elevation_deg,azimuth_deg,heading_reference,uncertainty_deg,simulated,status',
       for (final o in group.observations)
         [o.observer, o.starId, o.observedUtc.toIso8601String(), o.altitudeDeg,
-          o.azimuthDeg, o.azimuthReference, o.angularUncertaintyDeg, o.simulated]
+          o.azimuthDeg, o.azimuthReference, o.angularUncertaintyDeg, o.simulated,
+          superseded.contains(o.id) ? 'superseded' : 'current']
           .map(cell).join(','),
     ].join('\r\n');
     final box = context.findRenderObject() as RenderBox;
@@ -148,8 +158,11 @@ class _HomePageState extends State<HomePage> {
     final s=session;
     if (s==null) return const Scaffold(body:Center(child:CircularProgressIndicator()));
     final online = relay != null && relay!.code == s.id;
-    final pairs=ComparisonSolver.all(s.observations);
-    final stations = StationLayout.arrange(s.observations);
+    final activeReadings = online
+        ? s.observations.where((o) => !superseded.contains(o.id)).toList()
+        : s.observations;
+    final pairs=ComparisonSolver.all(activeReadings);
+    final stations = StationLayout.arrange(activeReadings);
     final fittedNormals = online
         ? stations.map((station) => StationOrientation.fit(station.observations))
             .whereType<StationOrientation>().map((orientation) => orientation.up).toList()
@@ -170,7 +183,16 @@ class _HomePageState extends State<HomePage> {
                   latitude: widget.latitude, longitude: widget.longitude)));
           final current = await SessionRepository.active();
           final activeRelay = await RelayStore.read();
-          if (mounted) setState(() { session = current; relay = activeRelay; selected = 0; });
+          final replaced = activeRelay == null ? <String>{}
+              : await RelaySync.supersededReadings(activeRelay);
+          if (mounted) {
+            setState(() {
+              session = current;
+              relay = activeRelay;
+              superseded = replaced;
+              selected = 0;
+            });
+          }
         })]),
       floatingActionButton:online ? null : FloatingActionButton.extended(onPressed:_add,label:const Text('Add sighting'),icon:const Icon(Icons.add)),
       body:ActionFirstScroll(actionId: online ? 'results-${s.id}' : null,
@@ -182,13 +204,13 @@ class _HomePageState extends State<HomePage> {
             padding: const EdgeInsets.all(16),
             child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
               Text('Group Results · ${s.id}', style: Theme.of(context).textTheme.titleLarge),
-              Text('${stations.length} observers · ${s.observations.length} observations'),
+              Text('${stations.length} observers · ${activeReadings.length} observations'),
               Text('${fittedNormals.length} station orientations fitted'),
               Text('${s.plan?.settings.measurementLabel ?? 'Gravity-referenced'} · '
                 '${GroupSettings.distanceLabel} constraints'),
               if (commonPlaneRms != null && s.plan?.settings.commonPlane == true)
                 Text('Common-plane disagreement: ${commonPlaneRms.toStringAsFixed(2)}° RMS'),
-              if (s.observations.any((o) => o.azimuthReference == 'magnetic'))
+              if (activeReadings.any((o) => o.azimuthReference == 'magnetic'))
                 const Text('Contains magnetic headings. Review fit residuals before interpreting the plots.'),
             ]),
           )),

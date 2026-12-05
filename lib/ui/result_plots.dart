@@ -99,7 +99,7 @@ class _ResultPlotsState extends State<ResultPlots> {
       if (!mounted || key != fittedKey) return;
       final painter = _CandidatePainter(stations, globe,
         flatYaw, flatPitch, 0, selected, 1, Offset.zero, allPairs,
-        globe ? spatialFit : null);
+        spatialFit);
       final fit = ResultViewportFit.calculate(painter._centres(size), size);
       setState(() {
         fittedZoom = zoom = fit.zoom;
@@ -134,12 +134,15 @@ class _ResultPlotsState extends State<ResultPlots> {
     }
     final selectedIndex = math.min(selected, records.length - 1);
     final chosen = records[selectedIndex];
-    if (globe && !identical(fitInput, records)) {
+    if (!identical(fitInput, records)) {
       fitInput = records;
       spatialFit = SpatialFit.solve(records);
       fittedKey = null;
     }
     final fit = globe ? spatialFit : null;
+    final trend = spatialFit?.groundAngleTrend;
+    final showPlaneDisagreement = !globe &&
+        (spatialFit?.commonPlaneDifferencesDeg.any((value) => value != null) ?? false);
     final solved = fit?.centresM != null;
     final pairCount = records.length * (records.length - 1) ~/ 2;
     final orientation = fit?.orientations[selectedIndex];
@@ -198,19 +201,21 @@ class _ResultPlotsState extends State<ResultPlots> {
           }),
           onTapDown: (details) {
             final painter = _CandidatePainter(records, globe,
-              flatYaw, flatPitch, 0, selectedIndex, zoom, pan, allPairs, fit);
+              flatYaw, flatPitch, 0, selectedIndex, zoom, pan, allPairs, spatialFit);
             final hit = painter.hitTestStation(details.localPosition,
               Size(bounds.maxWidth, bounds.maxHeight));
             if (hit != null) setState(() => selected = hit);
           },
           child: CustomPaint(painter: _CandidatePainter(records, globe,
-            flatYaw, flatPitch, 0, selectedIndex, zoom, pan, allPairs, fit),
+            flatYaw, flatPitch, 0, selectedIndex, zoom, pan, allPairs, spatialFit),
             child: const SizedBox.expand()),
         );
           }),
           Positioned(left: 10, right: 10, bottom: 8,
             child: IgnorePointer(child: Text(solved
               ? 'Star residuals · yellow 0° to red 15°+'
+              : showPlaneDisagreement
+                ? 'Common-plane disagreement · yellow 0° to red 15°+'
               : 'Gold marks the selected station',
               textAlign: TextAlign.center,
               style: const TextStyle(fontSize: 10, color: Colors.white,
@@ -248,6 +253,12 @@ class _ResultPlotsState extends State<ResultPlots> {
         value: allPairs,
         onChanged: (v) => setState(() => allPairs = v)),
       const Text('Drag to move · pinch to zoom · double-tap to refit'),
+      if (!globe && trend != null) Card(child: ListTile(
+        title: Text('Ground-angle change (best fit): ${trend.angleDeg.toStringAsFixed(2)}°'),
+        subtitle: Text('Over ${(trend.spanM / 1000).toStringAsFixed(1)} km '
+          '· ${trend.rmsDeg.toStringAsFixed(2)}° fit residual\n'
+          'Uses fitted station directions and GPS-constrained distances.'),
+      )),
       Text('Station ${selectedIndex + 1}: ${chosen.observation.observer} · '
         '${chosen.observations.length} star readings'
         '${chosen.observation.simulated ? ' · Simulated' : ''}'),
@@ -370,7 +381,7 @@ class _CandidatePainter extends CustomPainter {
   }
 
   List<_P3> _coordinates() {
-    final solved = fit?.centresM;
+    final solved = globe ? fit?.centresM : null;
     if (solved != null) {
       final extent = solved.map((p) => p.length).reduce(math.max);
       return [for (final point in solved) _viewVector(point.scale(1 / extent))];
@@ -405,6 +416,7 @@ class _CandidatePainter extends CustomPainter {
     final coords = _coordinates();
     if (!globe) {
       Offset project(_P3 p) => _flat(p, size);
+      final differences = fit?.commonPlaneDifferencesDeg;
       for (var i = 0; i < coords.length - 1; i++) {
         _line(canvas, project(coords[i]), project(coords[i + 1]),
           const Color(0xff718979), stroke: 1);
@@ -421,7 +433,11 @@ class _CandidatePainter extends CustomPainter {
       }
       for (var i = 0; i < stations.length; i++) {
         final centre = coords[i];
-        final c = i == selected ? const Color(0xfff9e8a1) : const Color(0xff91eeb0);
+        final disagreement = differences?[i];
+        final c = disagreement == null
+          ? (i == selected ? const Color(0xfff9e8a1) : const Color(0xff91eeb0))
+          : Color.lerp(const Color(0xffffdc69), const Color(0xfff44336),
+              (disagreement / 15).clamp(0.0, 1.0))!;
         _disc(canvas, project, centre, const _P3(1, 0, 0),
           const _P3(0, 1, 0), c, 1);
         for (var j = 0; j < stations[i].observations.length && j < 3; j++) {
@@ -434,7 +450,8 @@ class _CandidatePainter extends CustomPainter {
             const Color(0xffff8f79), const Color(0xffbb9bff)];
           _line(canvas, project(centre), project(target), colors[j], stroke: 2);
         }
-        _label(canvas, '${i + 1}', project(centre) + const Offset(4, 8), c);
+        _label(canvas, '${i + 1}', project(centre) + const Offset(4, 8),
+          i == selected ? Colors.white : c);
       }
     } else {
       Offset project(_P3 point) => _flat(point, size);

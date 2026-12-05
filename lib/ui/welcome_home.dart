@@ -38,7 +38,7 @@ class WelcomeHome extends StatelessWidget {
         ),
         const SizedBox(height: 6),
         Text('Measure • Construct • Conclude', textAlign: TextAlign.center, style: theme.textTheme.titleSmall),
-        const SizedBox(height: 18),
+        const SizedBox(height: 12),
         ClipRRect(
           borderRadius: BorderRadius.circular(18),
           child: AspectRatio(
@@ -55,21 +55,37 @@ class WelcomeHome extends StatelessWidget {
         FilledButton.icon(
           onPressed: onGroup,
           icon: Icon(groupCode == null ? Icons.group_add_outlined : Icons.group_outlined),
-          label: Text(groupCode == null ? 'Create Group' : 'Resume Group $groupCode'),
+          label: Padding(
+            padding: const EdgeInsets.symmetric(vertical: 5),
+            child: Column(mainAxisSize: MainAxisSize.min, children: [
+              Text(groupCode == null ? 'Create Group' : 'Resume Group $groupCode'),
+              if (groupCode == null) const Text("I'm the organiser", style: TextStyle(fontSize: 12)),
+            ]),
+          ),
         ),
         if (groupCode == null)
-          OutlinedButton.icon(
-            onPressed: onJoin,
-            icon: const Icon(Icons.login),
-            label: const Text('Join Group'),
+          Padding(
+            padding: const EdgeInsets.only(top: 6),
+            child: OutlinedButton.icon(
+              onPressed: onJoin,
+              icon: const Icon(Icons.groups_outlined),
+              label: const Padding(
+                padding: EdgeInsets.symmetric(vertical: 5),
+                child: Column(mainAxisSize: MainAxisSize.min, children: [
+                  Text('Join Group'),
+                  Text('I have a group code', style: TextStyle(fontSize: 12)),
+                ]),
+              ),
+            ),
           ),
         const SizedBox(height: 8),
-        Wrap(
-          spacing: 8,
+        Row(
           children: [
-            TextButton(onPressed: onResults, child: const Text('View Results')),
-            TextButton(onPressed: onSettings, child: const Text('Settings')),
-            TextButton(
+            _HomeShortcut(icon: Icons.insights_outlined, label: 'View Results', onPressed: onResults),
+            _HomeShortcut(icon: Icons.settings_outlined, label: 'Settings', onPressed: onSettings),
+            _HomeShortcut(
+              icon: Icons.info_outline,
+              label: 'About',
               onPressed: () => showAboutDialog(
                 context: context,
                 applicationName: 'Shape-ify',
@@ -77,7 +93,6 @@ class WelcomeHome extends StatelessWidget {
                   Text('Compare ground orientations using observations of visible stars.'),
                 ],
               ),
-              child: const Text('About'),
             ),
           ],
         ),
@@ -91,4 +106,28 @@ class WelcomeHome extends StatelessWidget {
       ],
     );
   }
+}
+
+class _HomeShortcut extends StatelessWidget {
+  const _HomeShortcut({required this.icon, required this.label, required this.onPressed});
+
+  final IconData icon;
+  final String label;
+  final VoidCallback onPressed;
+
+  @override
+  Widget build(BuildContext context) => Expanded(child: Padding(
+    padding: const EdgeInsets.symmetric(horizontal: 3),
+    child: OutlinedButton(
+      onPressed: onPressed,
+      style: OutlinedButton.styleFrom(
+        padding: const EdgeInsets.symmetric(horizontal: 3, vertical: 8),
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
+      ),
+      child: Column(mainAxisSize: MainAxisSize.min, children: [
+        Icon(icon, size: 20),
+        Text(label, textAlign: TextAlign.center),
+      ]),
+    ),
+  ));
 }

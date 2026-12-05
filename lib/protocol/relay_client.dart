@@ -146,6 +146,14 @@ class RelayClient {
 
 /// Reconcile the relay into this phone's local session, where all solvers run.
 class RelaySync {
+  static String _supersededKey(RelayIdentity identity) =>
+      'shapeify.superseded.${identity.code}.${identity.memberId}';
+
+  static Future<Set<String>> supersededReadings(RelayIdentity identity) async {
+    final prefs = await SharedPreferences.getInstance();
+    return (prefs.getStringList(_supersededKey(identity)) ?? []).toSet();
+  }
+
   static String _reviewKey(RelayIdentity identity) =>
       'shapeify.review.${identity.code}.${identity.memberId}';
 
@@ -181,6 +189,13 @@ class RelaySync {
 
   static Future<ExperimentSession> apply(RelayIdentity identity,
       Map<String, dynamic> state) async {
+    final ids = (state['self'] as Map?)?['supersededIds'];
+    if (ids is List) {
+      final prefs = await SharedPreferences.getInstance();
+      final known = (prefs.getStringList(_supersededKey(identity)) ?? []).toSet()
+        ..addAll(ids.whereType<String>());
+      await prefs.setStringList(_supersededKey(identity), known.toList());
+    }
     var local = await SessionRepository.join(identity.code);
     final plan = state['plan'];
     if (plan is Map) {
@@ -208,9 +223,11 @@ class RelaySync {
     if (self['excluded'] == true) return;
     final received = (self['received'] as List).cast<String>().toSet();
     final held = await awaitingReview(identity);
+    final superseded = await supersededReadings(identity);
     final client = RelayClient.forIdentity(identity);
     for (final o in local.observations.where((o) => o.observer == identity.tag &&
         !held.contains(o.id) &&
+        !superseded.contains(o.id) &&
         !received.contains(o.starId) && canSubmit(identity, o))) {
       await client.submit(identity, o);
       received.add(o.starId);

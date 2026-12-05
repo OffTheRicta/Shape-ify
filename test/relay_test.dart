@@ -6,6 +6,26 @@ import 'package:roundhound/protocol/session_repository.dart';
 import 'package:roundhound/measurement/observation.dart';
 
 void main() {
+  test('a reobservation request preserves originals and remembers replaced IDs', () async {
+    SharedPreferences.setMockInitialValues({});
+    const member = RelayIdentity('https://relay.roundhound.info',
+      'ABCDE', 'member-id', 'Owl', 'test-token', false);
+    final original = Observation(id: 'original', observer: 'Owl', starId: 'Sirius',
+      method: 'camera', notes: '', observedUtc: DateTime.utc(2026),
+      latitude: -37, longitude: 145, elevationM: 0, instrumentHeightM: 1.5,
+      altitudeDeg: 30, azimuthDeg: 100, angularUncertaintyDeg: 5,
+      positionUncertaintyM: 2000, nakedEyeConfirmed: true);
+    final session = await SessionRepository.join(member.code);
+    await SessionRepository.save(session.withObservation(original));
+    final updated = await RelaySync.apply(member, {
+      'phase': 'observing',
+      'self': {'supersededIds': ['original']},
+      'published': null,
+    });
+    expect(updated.observations.single.id, 'original');
+    expect(await RelaySync.supersededReadings(member), {'original'});
+  });
+
   test('group settings survive plan round trips and old plans use defaults', () {
     final plan = SharedPlan(['Sirius', 'Rigel', 'Canopus'], DateTime.utc(2026, 12, 3),
       DateTime.utc(2026, 12, 2), 3, settings: const GroupSettings(

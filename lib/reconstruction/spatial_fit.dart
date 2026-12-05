@@ -179,6 +179,53 @@ class SpatialFit {
     this.unavailableReason,
   );
 
+  List<double?> get commonPlaneDifferencesDeg {
+    final fitted = orientations.whereType<StationOrientation>().toList();
+    final sum = fitted.fold(SpatialVector.zero, (sum, item) => sum + item.up);
+    if (fitted.length < 2 || sum.length < 1e-9) {
+      return List.filled(orientations.length, null);
+    }
+    final normal = sum.unit;
+    return [
+      for (final item in orientations)
+        if (item == null) null
+        else math.acos(item.up.dot(normal).clamp(-1.0, 1.0)) / _radians,
+    ];
+  }
+
+  /// Describes the observed separation of fitted local verticals as a
+  /// function of baseline length. This does not construct a surface.
+  ({double spanM, double angleDeg, double rmsDeg})? get groundAngleTrend {
+    final centres = centresM;
+    if (centres == null) return null;
+    final pairs = <({double distance, double angle})>[];
+    for (var i = 0; i < centres.length; i++) {
+      for (var j = i + 1; j < centres.length; j++) {
+        final distance = (centres[j] - centres[i]).length;
+        final dot = orientations[i]!.up.dot(orientations[j]!.up);
+        pairs.add((distance: distance,
+          angle: math.acos(dot.clamp(-1.0, 1.0)) / _radians));
+      }
+    }
+    final span = pairs.map((pair) => pair.distance).reduce(math.max);
+    if (span <= 0) return null;
+    // Fit through the origin. Two normals at the same location have zero
+    // modelled angular separation. Normalise baselines to the group span.
+    var xy = 0.0, xx = 0.0;
+    for (final pair in pairs) {
+      final fraction = pair.distance / span;
+      xy += fraction * pair.angle;
+      xx += fraction * fraction;
+    }
+    final angle = xy / xx;
+    final squaredError = pairs.fold(0.0, (sum, pair) {
+      final residual = pair.angle - angle * pair.distance / span;
+      return sum + residual * residual;
+    });
+    return (spanM: span, angleDeg: angle,
+      rmsDeg: math.sqrt(squaredError / pairs.length));
+  }
+
   /// Fit free station centres from model-dependent GPS chord lengths and
   /// horizontal bearings in the independently fitted station frames.
   factory SpatialFit.solve(List<StationPoint> stations) {

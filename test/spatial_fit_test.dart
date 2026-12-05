@@ -73,6 +73,10 @@ void main() {
       ]),
     );
     final centres = fit.centresM!;
+    final trend = fit.groundAngleTrend!;
+    expect(trend.spanM, greaterThan(9000000));
+    expect(trend.angleDeg, closeTo(90, 4));
+    expect(trend.rmsDeg, lessThan(4));
     expect(fit.baselineRmsM, lessThan(.01));
     expect(fit.bearingRmsDeg, lessThan(.00001));
     expect(
@@ -91,6 +95,7 @@ void main() {
       ]),
     );
     expect(fit.centresM, isNull);
+    expect(fit.groundAngleTrend, isNull);
     expect(fit.unavailableReason, contains('GPS uncertainty'));
   });
 

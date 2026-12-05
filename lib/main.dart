@@ -61,7 +61,7 @@ class RoundhoundApp extends StatelessWidget {
             Color.lerp(accent, Colors.white, pressed ? .10 : .32)!,
             accent,
             accent,
-            Color.lerp(accent, Colors.black, .26)!,
+            Color.lerp(accent, Colors.white, pressed ? .06 : .19)!,
           ],
           stops: const [0, .25, .76, 1],
         ),
@@ -72,12 +72,20 @@ class RoundhoundApp extends StatelessWidget {
 
   @override Widget build(BuildContext context) => MaterialApp(
     title: 'Shape-ify',
+    debugShowCheckedModeBanner: false,
     theme: ThemeData(
       useMaterial3: true,
       brightness: Brightness.dark,
       colorScheme: _colorScheme,
       scaffoldBackgroundColor: Colors.transparent,
       appBarTheme: const AppBarTheme(backgroundColor: Color(0xE8171B26)),
+      cardTheme: const CardThemeData(
+        color: Color(0xff111e31),
+        elevation: 0,
+        shape: RoundedRectangleBorder(
+          borderRadius: BorderRadius.all(Radius.circular(10)),
+        ),
+      ),
       filledButtonTheme: FilledButtonThemeData(
         style: ButtonStyle(
           shape: const WidgetStatePropertyAll(
