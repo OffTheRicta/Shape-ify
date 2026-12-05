@@ -94,11 +94,21 @@ class RelayClient {
       return payload;
     } finally { client.close(force: true); }
   }
-  static Future<RelayIdentity> enter(String url, String tag, {String? code}) async {
+  static Future<RelayIdentity> enter(String url, String tag, {
+    String? code, GroupSettings settings = const GroupSettings(),
+  }) async {
     final normalized = checkUrl(url);
-    final reply = await RelayClient(normalized).request('POST',
+    final client = RelayClient(normalized);
+    if (code == null && settings.needsSettingsRelay) {
+      final capabilities = await client.request('GET', '/healthz');
+      if (capabilities['groupSettings'] != 1) {
+        throw StateError('This relay needs the group settings update before it can save these choices.');
+      }
+    }
+    final reply = await client.request('POST',
       code == null ? '/v1/groups' : '/v1/groups/${code.toUpperCase()}/join',
-      {'tag': tag, 'demo': const bool.fromEnvironment('SHAPEIFY_DEMO')});
+      {'tag': tag, 'demo': const bool.fromEnvironment('SHAPEIFY_DEMO'),
+        if (code == null && settings.needsSettingsRelay) 'settings': settings.toJson()});
     final identity = RelayIdentity(normalized, reply['code'] as String,
       (reply['self'] as Map)['id'] as String, (reply['self'] as Map)['tag'] as String,
       reply['token'] as String, reply['isMaster'] as bool,
@@ -136,12 +146,62 @@ class RelayClient {
 
 /// Reconcile the relay into this phone's local session, where all solvers run.
 class RelaySync {
+  static String _finalKey(RelayIdentity identity) =>
+      'shapeify.final.${identity.code}.${identity.memberId}';
+
+  static Future<bool> resultsAreFinal(RelayIdentity identity) async =>
+      (await SharedPreferences.getInstance()).getBool(_finalKey(identity)) ?? false;
+
+  static String _supersededKey(RelayIdentity identity) =>
+      'shapeify.superseded.${identity.code}.${identity.memberId}';
+
+  static Future<Set<String>> supersededReadings(RelayIdentity identity) async {
+    final prefs = await SharedPreferences.getInstance();
+    return (prefs.getStringList(_supersededKey(identity)) ?? []).toSet();
+  }
+
+  static String _reviewKey(RelayIdentity identity) =>
+      'shapeify.review.${identity.code}.${identity.memberId}';
+
+  static Future<Set<String>> awaitingReview(RelayIdentity identity) async {
+    final prefs = await SharedPreferences.getInstance();
+    return (prefs.getStringList(_reviewKey(identity)) ?? []).toSet();
+  }
+
+  static Future<void> holdForReview(
+      RelayIdentity identity, String observationId) async {
+    final prefs = await SharedPreferences.getInstance();
+    final key = _reviewKey(identity);
+    final ids = (prefs.getStringList(key) ?? []).toSet()..add(observationId);
+    if (!await prefs.setStringList(key, ids.toList())) {
+      throw StateError('Could not save this reading for review.');
+    }
+  }
+
+  static Future<void> approveForSubmission(
+      RelayIdentity identity, Iterable<String> observationIds) async {
+    final prefs = await SharedPreferences.getInstance();
+    final key = _reviewKey(identity);
+    final ids = (prefs.getStringList(key) ?? []).toSet()
+      ..removeAll(observationIds);
+    if (!await prefs.setStringList(key, ids.toList())) {
+      throw StateError('Could not queue these readings for submission.');
+    }
+  }
+
   /// Real groups only transmit observations confirmed by a person in the app.
   static bool canSubmit(RelayIdentity identity, Observation observation) =>
       identity.demo || (!observation.simulated && observation.nakedEyeConfirmed);
 
   static Future<ExperimentSession> apply(RelayIdentity identity,
       Map<String, dynamic> state) async {
+    final ids = (state['self'] as Map?)?['supersededIds'];
+    if (ids is List) {
+      final prefs = await SharedPreferences.getInstance();
+      final known = (prefs.getStringList(_supersededKey(identity)) ?? []).toSet()
+        ..addAll(ids.whereType<String>());
+      await prefs.setStringList(_supersededKey(identity), known.toList());
+    }
     var local = await SessionRepository.join(identity.code);
     final plan = state['plan'];
     if (plan is Map) {
@@ -152,6 +212,9 @@ class RelaySync {
     }
     final published = state['published'];
     if (published is Map) {
+      if (published['final'] == true) {
+        await (await SharedPreferences.getInstance()).setBool(_finalKey(identity), true);
+      }
       final remote = ExperimentSession.decode(jsonEncode(published));
       local = ExperimentSession(identity.code, local.title,
         [...remote.observations, ...local.observations.where((o) =>
@@ -168,10 +231,15 @@ class RelaySync {
     final self = members.cast<Map>().firstWhere((m) => m['id'] == identity.memberId);
     if (self['excluded'] == true) return;
     final received = (self['received'] as List).cast<String>().toSet();
+    final held = await awaitingReview(identity);
+    final superseded = await supersededReadings(identity);
     final client = RelayClient.forIdentity(identity);
     for (final o in local.observations.where((o) => o.observer == identity.tag &&
+        !held.contains(o.id) &&
+        !superseded.contains(o.id) &&
         !received.contains(o.starId) && canSubmit(identity, o))) {
       await client.submit(identity, o);
+      received.add(o.starId);
     }
   }
 }

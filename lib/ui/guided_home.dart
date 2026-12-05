@@ -15,8 +15,7 @@ import '../protocol/session_repository.dart';
 import '../protocol/relay_client.dart';
 import 'home.dart';
 import 'relay_group_page.dart';
-import 'gauges.dart';
-import 'scroll_cues.dart';
+import 'welcome_home.dart';
 
 class GuidedHome extends StatefulWidget {
   const GuidedHome({super.key});
@@ -31,8 +30,14 @@ class _GuidedHomeState extends State<GuidedHome> with WidgetsBindingObserver {
   RelayIdentity? relay;
   String? error;
   bool loading = true, locating = false, aiming = false, completed = false;
-  bool initialGroupOpened = false;
   bool captureInProgress = false;
+  bool submitting = false;
+  bool syncing = false;
+  bool checkingDevice = false;
+  bool? rearCameraAvailable, motionAvailable;
+  Set<String> receivedStars = {};
+  Set<String> heldReadings = {};
+  Set<String> supersededReadings = {};
   int starIndex = 0;
   List<SkyTarget> stars = [];
   DateTime guideTime = DateTime.now().toUtc();
@@ -42,6 +47,9 @@ class _GuidedHomeState extends State<GuidedHome> with WidgetsBindingObserver {
   Timer? refreshTimer, relayTimer;
   Axis3? gravity, magnetic;
   DeviceDirection? direction;
+  DeviceDirection? steadyAnchor;
+  DateTime? steadySince;
+  bool stable = false;
 
   @override void initState() {
     super.initState();
@@ -58,15 +66,12 @@ class _GuidedHomeState extends State<GuidedHome> with WidgetsBindingObserver {
       if (relay != null) observer = relay!.tag;
       await prefs.setString('stationName', observer);
       if (!mounted) return;
-      // The first screen is group setup/status. Location can be obtained there
-      // and must never block navigation behind a full-screen spinner.
       setState(() => loading = false);
-      WidgetsBinding.instance.addPostFrameCallback((_) {
-        if (mounted && !initialGroupOpened) {
-          initialGroupOpened = true;
-          unawaited(_openSessions());
-        }
-      });
+      if (relay != null) {
+        WidgetsBinding.instance.addPostFrameCallback((_) {
+          if (mounted) unawaited(_openSessions());
+        });
+      }
     } catch (e) {
       if (mounted) setState(() { error = 'Could not open local session: $e'; loading = false; });
     }
@@ -135,18 +140,108 @@ class _GuidedHomeState extends State<GuidedHome> with WidgetsBindingObserver {
 
   Future<void> _syncRelay() async {
     final current = relay;
-    if (current == null) return;
+    if (current == null || syncing) return;
+    syncing = true;
     try {
       final client = RelayClient.forIdentity(current);
       var status = await client.status(current);
       final updated = await RelaySync.apply(current, status);
       await RelaySync.pushPending(current, status, updated);
       status = await client.status(current);
-      if (!mounted || aiming) return;
-      session = await RelaySync.apply(current, status);
-      setState(_updateTargets);
+      final synced = await RelaySync.apply(current, status);
+      final superseded = await RelaySync.supersededReadings(current);
+      final self = (status['members'] as List).cast<Map>()
+          .firstWhere((member) => member['id'] == current.memberId);
+      if (!mounted || aiming || relay?.memberId != current.memberId) return;
+      setState(() {
+        session = synced;
+        supersededReadings = superseded;
+        completed = _myReadings.length == 3;
+        receivedStars = (self['received'] as List).cast<String>().toSet();
+        _updateTargets();
+      });
     } catch (_) { // Retain the local readings; retry when the relay is reachable.
+    } finally {
+      syncing = false;
     }
+  }
+
+  List<Observation> get _myReadings {
+    final local = session;
+    if (local == null) return [];
+    return [
+      for (final star in local.plan?.stars ?? const <String>[])
+        ...local.observations.where((o) => o.observer == observer &&
+          o.starId == star && !supersededReadings.contains(o.id)).take(1),
+    ];
+  }
+
+  Future<void> _saveReading(Observation reading) async {
+    final current = relay;
+    if (current != null) {
+      await RelaySync.holdForReview(current, reading.id);
+      heldReadings.add(reading.id);
+    }
+    final updated = session!.withObservation(reading);
+    await SessionRepository.save(updated);
+    session = updated;
+  }
+
+  Future<void> _submitReadings() async {
+    final current = relay;
+    final readings = _myReadings;
+    if (current == null || readings.length != 3 || submitting) return;
+    setState(() => submitting = true);
+    try {
+      final ids = readings.map((o) => o.id).toList();
+      await RelaySync.approveForSubmission(current, ids);
+      if (!mounted) return;
+      setState(() => heldReadings.removeAll(ids));
+      await _syncRelay();
+    } catch (e) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('$e')));
+      }
+    } finally {
+      if (mounted) setState(() => submitting = false);
+    }
+  }
+
+  Widget _reviewReadings() {
+    final readings = _myReadings;
+    final awaitingReview = readings.any((o) => heldReadings.contains(o.id));
+    final received = readings.length == 3 &&
+        readings.every((o) => receivedStars.contains(o.starId));
+    return ListView(
+      padding: const EdgeInsets.all(20),
+      children: [
+        Text(received ? 'Observations Submitted' : 'My Observation Complete',
+          style: Theme.of(context).textTheme.headlineSmall),
+        Text(received ? 'Relay received all three readings.'
+          : awaitingReview ? 'Review your readings before submitting.'
+          : 'Saved on this phone. Waiting for the relay to confirm receipt.'),
+        for (final reading in readings)
+          Card(child: ListTile(
+            title: Text(reading.starId),
+            subtitle: Text('${reading.altitudeDeg.toStringAsFixed(1)}° elevation · '
+              '${reading.azimuthDeg.toStringAsFixed(1)}° ${reading.azimuthReference} azimuth\n'
+              '${reading.observedUtc.toIso8601String()} · '
+              '±${reading.angularUncertaintyDeg.toStringAsFixed(1)}° recorded uncertainty'),
+          )),
+        if (!received)
+          FilledButton(
+            onPressed: submitting || readings.length != 3 ? null : _submitReadings,
+            child: Text(awaitingReview ? 'Submit My Observations' : 'Retry submission'),
+          ),
+        if (!awaitingReview)
+          OutlinedButton(
+            onPressed: _openSessions,
+            child: const Text('View Group Progress'),
+          ),
+        if (received)
+          OutlinedButton(onPressed: _openRecords, child: const Text('View Results')),
+      ],
+    );
   }
 
   bool get plannedWindowOpen {
@@ -178,11 +273,36 @@ class _GuidedHomeState extends State<GuidedHome> with WidgetsBindingObserver {
     });
   }
 
+  Future<void> _checkDevice() async {
+    if (checkingDevice) return;
+    setState(() => checkingDevice = true);
+    Future<bool> probe(Future<bool> check) async {
+      try {
+        return await check.timeout(const Duration(seconds: 6));
+      } catch (_) {
+        return false;
+      }
+    }
+    final capabilities = await Future.wait([
+      probe(availableCameras().then((cameras) =>
+        cameras.any((camera) => camera.lensDirection == CameraLensDirection.back))),
+      probe(Future.wait<bool>([
+        accelerometerEventStream().timeout(const Duration(seconds: 5)).first.then((_) => true),
+        magnetometerEventStream().timeout(const Duration(seconds: 5)).first.then((_) => true),
+      ]).then((_) => true)),
+    ]);
+    if (!mounted) return;
+    setState(() {
+      rearCameraAvailable = capabilities[0];
+      motionAvailable = capabilities[1];
+      checkingDevice = false;
+    });
+  }
+
   Future<void> _start() async {
     if (!includedInPlan || !plannedWindowOpen ||
         !darkNow || !sharedStarsVisibleNow) { return; }
-    final recorded = session?.observations.where((o) => o.observer == observer)
-        .map((o) => o.starId).toSet() ?? <String>{};
+    final recorded = _myReadings.map((reading) => reading.starId).toSet();
     final next = stars.indexWhere((target) => !recorded.contains(target.star.name));
     if (next < 0) {
       if (mounted) setState(() => completed = true);
@@ -243,19 +363,33 @@ class _GuidedHomeState extends State<GuidedHome> with WidgetsBindingObserver {
         altitudeDeg: target.altitudeDeg, azimuthDeg: target.azimuthDeg,
         angularUncertaintyDeg: 15, positionUncertaintyM: 2000,
         nakedEyeConfirmed: false, simulated: true, azimuthReference: 'true');
-      session = session!.withObservation(reading);
-      await SessionRepository.save(session!);
+      await _saveReading(reading);
     }
-    if (relay != null) await _syncRelay();
     if (mounted) setState(() { aiming = false; completed = true; });
   }
 
   void _updateDirection() {
     final reading = DeviceOrientation.rearCamera(gravity, magnetic);
-    if (reading != null && mounted && aiming) setState(() => direction = reading);
+    if (reading == null || !mounted || !aiming) return;
+    final now = DateTime.now();
+    final anchor = steadyAnchor;
+    if (anchor == null ||
+        (anchor.altitudeDeg - reading.altitudeDeg).abs() > .8 ||
+        SkyGuide.angularDelta(anchor.magneticAzimuthDeg,
+          reading.magneticAzimuthDeg).abs() > .8) {
+      steadyAnchor = reading;
+      steadySince = now;
+    }
+    setState(() {
+      direction = reading;
+      stable = now.difference(steadySince!) >= const Duration(milliseconds: 700);
+    });
   }
 
   Future<void> _stopCamera() async {
+    steadyAnchor = null;
+    steadySince = null;
+    stable = false;
     await accelerometerSubscription?.cancel();
     await magnetometerSubscription?.cancel();
     accelerometerSubscription = null;
@@ -359,13 +493,9 @@ class _GuidedHomeState extends State<GuidedHome> with WidgetsBindingObserver {
       if (mounted) ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(problems.join('; '))));
       return;
     }
-    final updated = session!.withObservation(observation);
-    await SessionRepository.save(updated);
-    session = updated;
-    if (relay != null) await _syncRelay();
+    await _saveReading(observation);
     if (!mounted) return;
-    final measured = session!.observations.where((o) => o.observer == observer)
-        .map((o) => o.starId).toSet();
+    final measured = _myReadings.map((reading) => reading.starId).toSet();
     final next = stars.indexWhere((star) => !measured.contains(star.star.name));
     if (next >= 0) {
       setState(() => starIndex = next);
@@ -386,7 +516,21 @@ class _GuidedHomeState extends State<GuidedHome> with WidgetsBindingObserver {
         HomePage(latitude: position?.latitude, longitude: position?.longitude,
           station: observer)));
     final current = await SessionRepository.active();
-    if (mounted) setState(() { session = current; _updateTargets(); });
+    final activeRelay = await RelayStore.read();
+    if (mounted) {
+      setState(() {
+        session = current;
+        if (relay?.memberId != activeRelay?.memberId) {
+          relay = activeRelay;
+          receivedStars = {};
+          heldReadings = {};
+          supersededReadings = {};
+          completed = false;
+          error = null;
+        }
+        _updateTargets();
+      });
+    }
   }
 
   Future<void> _openWebResults() async {
@@ -404,7 +548,7 @@ class _GuidedHomeState extends State<GuidedHome> with WidgetsBindingObserver {
     }
   }
 
-  Future<void> _openSessions() async {
+  Future<void> _openSessions([GroupEntry? entry]) async {
     if (aiming) {
       await _stopCamera();
       if (!mounted) return;
@@ -413,15 +557,21 @@ class _GuidedHomeState extends State<GuidedHome> with WidgetsBindingObserver {
     if (!mounted) return;
     final openCamera = await Navigator.push<bool>(context,
         MaterialPageRoute(builder: (_) => RelayGroupPage(
-          latitude: position?.latitude, longitude: position?.longitude)));
+          latitude: position?.latitude, longitude: position?.longitude, entry: entry)));
     final current = await SessionRepository.active();
     final newRelay = await RelayStore.read();
+    final held = newRelay == null ? <String>{} : await RelaySync.awaitingReview(newRelay);
+    final superseded = newRelay == null ? <String>{} : await RelaySync.supersededReadings(newRelay);
     if (mounted) {
       final station = newRelay?.tag ?? observer;
       final seen = current.observations.where((reading) =>
-        reading.observer == station).map((reading) => reading.starId).toSet();
+        reading.observer == station && !superseded.contains(reading.id))
+          .map((reading) => reading.starId).toSet();
       final hasAll = current.plan?.stars.every(seen.contains) ?? false;
       setState(() { session = current; relay = newRelay;
+        heldReadings = held;
+        supersededReadings = superseded;
+        receivedStars = {};
         observer = station;
         completed = hasAll;
         _updateTargets(); });
@@ -431,14 +581,34 @@ class _GuidedHomeState extends State<GuidedHome> with WidgetsBindingObserver {
     } else if (openCamera == true && mounted) {
       await _locate();
       if (!mounted || position == null) return;
-      if (includedInPlan && plannedWindowOpen && darkNow && sharedStarsVisibleNow) {
-        await _start();
-      } else {
+      if (!includedInPlan || !plannedWindowOpen || !darkNow || !sharedStarsVisibleNow) {
         setState(() => error = 'Camera guide opens at the shared time, after dark, when all three stars are visible.');
       }
-    } else if (mounted && position == null) {
+    } else if (mounted && position == null && (newRelay != null || current.plan != null)) {
       unawaited(_locate());
     }
+  }
+
+  void _openSettings() {
+    showModalBottomSheet<void>(
+      context: context,
+      showDragHandle: true,
+      builder: (context) => SafeArea(
+        child: ListView(
+          shrinkWrap: true,
+          padding: const EdgeInsets.fromLTRB(16, 0, 16, 20),
+          children: [
+            Text('Settings', style: Theme.of(context).textTheme.titleLarge),
+            ListTile(
+              leading: const Icon(Icons.location_on_outlined),
+              title: const Text('Location, camera and motion permissions'),
+              subtitle: const Text('Manage Shape-ify permissions in your phone’s settings.'),
+              onTap: Geolocator.openAppSettings,
+            ),
+          ],
+        ),
+      ),
+    );
   }
 
   @override void dispose() {
@@ -451,8 +621,219 @@ class _GuidedHomeState extends State<GuidedHome> with WidgetsBindingObserver {
     super.dispose();
   }
 
+  Widget _captureView(BuildContext context, SkyTarget? target,
+      double? azTurn, double? upTurn) {
+    final reading = direction;
+    final guide = <String>[
+      if (azTurn != null && azTurn.abs() >= 18)
+        'Turn ${azTurn > 0 ? 'right' : 'left'} ${azTurn.abs().round()}°',
+      if (upTurn != null && upTurn.abs() >= 18)
+        'Aim ${upTurn > 0 ? 'higher' : 'lower'} ${upTurn.abs().round()}°',
+    ];
+    final theme = Theme.of(context);
+    final controller = camera!;
+    const edge = Color(0xFFFF292F);
+    Widget cue(Alignment alignment, bool vertical) => Align(
+      alignment: alignment,
+      child: FractionallySizedBox(
+        widthFactor: vertical ? null : .72,
+        heightFactor: vertical ? .72 : null,
+        child: Container(
+          width: vertical ? 4 : null,
+          height: vertical ? null : 4,
+          decoration: BoxDecoration(
+            color: edge,
+            borderRadius: BorderRadius.circular(4),
+            boxShadow: const [BoxShadow(color: edge, blurRadius: 14, spreadRadius: 2)],
+          ),
+        ),
+      ),
+    );
+
+    return ColoredBox(
+      color: const Color(0xFF040711),
+      child: Column(children: [
+        Row(children: [
+          IconButton(
+            tooltip: 'Exit star capture',
+            icon: const Icon(Icons.arrow_back),
+            onPressed: captureInProgress ? null : () async {
+              await _stopCamera();
+              if (mounted) setState(() => aiming = false);
+            },
+          ),
+          Expanded(child: Column(children: [
+            Text('Observe Star ${starIndex + 1} of ${stars.length}'),
+            Text(target?.star.name ?? stars[starIndex].star.name,
+              style: theme.textTheme.titleLarge),
+          ])),
+          const SizedBox(width: 48),
+        ]),
+        const SizedBox(height: 8),
+        Expanded(child: ClipRect(child: Stack(fit: StackFit.expand, children: [
+          FittedBox(
+            fit: BoxFit.cover,
+            child: SizedBox(
+              width: controller.value.previewSize!.height,
+              height: controller.value.previewSize!.width,
+              child: CameraPreview(controller),
+            ),
+          ),
+          IgnorePointer(child: Stack(fit: StackFit.expand, children: [
+            if (azTurn != null && azTurn.abs() >= 18)
+              cue(azTurn > 0 ? Alignment.centerRight : Alignment.centerLeft, true),
+            if (upTurn != null && upTurn.abs() >= 18)
+              cue(upTurn > 0 ? Alignment.topCenter : Alignment.bottomCenter, false),
+            const Center(child: CustomPaint(
+              size: Size.square(82), painter: _StarReticle())),
+          ])),
+        ]))),
+        Padding(padding: const EdgeInsets.fromLTRB(14, 8, 14, 4),
+          child: Column(children: [
+            Text(reading == null ? 'Waiting for motion and compass sensors…'
+                : guide.isNotEmpty ? guide.join(' · ')
+                : stable ? 'Steady · Confirm the star by eye'
+                  : 'Centre the star and hold steady',
+              textAlign: TextAlign.center,
+              style: TextStyle(color: reading != null && stable && guide.isEmpty
+                ? const Color(0xFFB2EE77) : Colors.white)),
+            const SizedBox(height: 4),
+            Text('Confirm the star by eye. The compass guide is approximate.',
+              textAlign: TextAlign.center, style: theme.textTheme.bodySmall),
+            const SizedBox(height: 4),
+            Card(child: Padding(padding: const EdgeInsets.symmetric(vertical: 6),
+              child: Row(children: [
+                Expanded(child: Text(
+                  'Elevation\n${reading == null ? '—' : '${reading.altitudeDeg.toStringAsFixed(1)}°'}',
+                  textAlign: TextAlign.center)),
+                Expanded(child: Text(
+                  'Azimuth (magnetic)\n${reading == null ? '—' : '${reading.magneticAzimuthDeg.toStringAsFixed(1)}°'}',
+                  textAlign: TextAlign.center)),
+              ]))),
+            const SizedBox(height: 4),
+            IconButton(
+              tooltip: captureInProgress ? 'Recording reading' : 'Record centred star',
+              onPressed: reading == null || captureInProgress ? null : _capture,
+              iconSize: 48,
+              color: Colors.white,
+              icon: captureInProgress
+                ? const SizedBox.square(dimension: 32, child: CircularProgressIndicator())
+                : const Icon(Icons.radio_button_checked),
+            ),
+          ]),
+        ),
+      ]),
+    );
+  }
+
+  Widget _observationReady(BuildContext context) {
+    final theme = Theme.of(context);
+    final plan = session?.plan;
+    final fix = position;
+    final local = MaterialLocalizations.of(context);
+    String formatTime(DateTime utc) {
+      final at = utc.toLocal();
+      return '${local.formatShortDate(at)} · '
+          '${local.formatTimeOfDay(TimeOfDay.fromDateTime(at))}';
+    }
+
+    final window = plan?.windows.firstOrNull;
+    final canStart = includedInPlan && plannedWindowOpen &&
+        darkNow && sharedStarsVisibleNow;
+    final status = !includedInPlan ? 'Waiting for a group plan for this station.'
+        : !plannedWindowOpen ? 'Capture opens during your observing window.'
+        : !darkNow ? 'Waiting for dark skies at this station.'
+        : !sharedStarsVisibleNow ? 'Waiting for all three stars to reach usable elevations.'
+        : null;
+
+    Widget check(String label, String value, bool? ready) => Padding(
+      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 9),
+      child: Row(children: [
+        Icon(ready == true ? Icons.check_circle
+          : ready == false ? Icons.error_outline : Icons.radio_button_unchecked,
+          size: 18, color: ready == true ? const Color(0xff91dd56) : null),
+        const SizedBox(width: 8),
+        Expanded(child: Text(label, style: theme.textTheme.bodyMedium)),
+        Expanded(child: Text(value, textAlign: TextAlign.end,
+          style: theme.textTheme.bodySmall)),
+      ]),
+    );
+
+    return ListView(
+      padding: const EdgeInsets.fromLTRB(16, 12, 16, 24),
+      children: [
+        Center(child: Image.asset('assets/shapeify-signature.png',
+          width: 154, excludeFromSemantics: true)),
+        const SizedBox(height: 10),
+        Text('Prepare to Observe', textAlign: TextAlign.center,
+          style: theme.textTheme.titleLarge),
+        if (relay != null)
+          Text(relay!.code, textAlign: TextAlign.center,
+            style: theme.textTheme.labelLarge),
+        const SizedBox(height: 12),
+        if (error != null)
+          Text(error!, style: TextStyle(color: theme.colorScheme.error)),
+        if (supersededReadings.isNotEmpty)
+          const Text('The organiser requested new readings. Your originals are saved.'),
+        Card(child: Column(children: [
+          check('GPS location', fix == null ? 'Waiting for location'
+            : '$observer · about ${fix.accuracy.round()} m accuracy', fix != null),
+          check('Rear camera', rearCameraAvailable == null ? 'Unchecked'
+            : rearCameraAvailable! ? 'Detected' : 'Unavailable', rearCameraAvailable),
+          check('Motion and compass', motionAvailable == null ? 'Unchecked'
+            : motionAvailable! ? 'Responding' : 'Unavailable', motionAvailable),
+          check('Heading', 'Magnetic · uncalibrated', null),
+          check('Stability', 'Checked in the camera view', null),
+          check('Target stars', plan?.stars.join(' · ') ?? 'Awaiting selection',
+            plan == null ? null : true),
+        ])),
+        if (plan != null)
+          Card(child: ListTile(
+            leading: const Icon(Icons.schedule),
+            title: const Text('Observation Window'),
+            subtitle: Text(window == null
+              ? '${formatTime(plan.targetUtc)} (±45 min)'
+              : '${formatTime(window.startUtc)} – ${formatTime(window.endUtc)}'),
+          )),
+        if (status != null) Padding(
+          padding: const EdgeInsets.symmetric(vertical: 8),
+          child: Text(status, style: theme.textTheme.bodySmall),
+        ),
+        if (fix == null)
+          FilledButton(onPressed: locating ? null : _locate,
+            child: Text(locating ? 'Finding your location…' : 'Use My Location'))
+        else if (completed)
+          FilledButton(onPressed: _openRecords, child: const Text('View Results'))
+        else
+          FilledButton(onPressed: canStart ? _start : null,
+            child: const Text('Start Observation')),
+        if (fix != null)
+          TextButton(onPressed: checkingDevice ? null : _checkDevice,
+            child: Text(checkingDevice ? 'Checking device…' : 'Check Device')),
+        if (completed && relay != null && session?.id == relay!.code)
+          TextButton(onPressed: _openWebResults, child: const Text('View Results on Website')),
+      ],
+    );
+  }
+
   @override Widget build(BuildContext context) {
     final p = position;
+    if (!loading && !aiming && session?.plan == null) {
+      return Scaffold(
+        backgroundColor: const Color(0xff080d18),
+        body: SafeArea(
+          child: WelcomeHome(
+            groupCode: relay?.code,
+            hasLocation: p != null,
+            error: error,
+            onGroup: () => _openSessions(relay == null ? GroupEntry.create : null),
+            onJoin: () => _openSessions(GroupEntry.join),
+            onResults: _openRecords,
+            onSettings: _openSettings,
+          ),
+        ),
+      );
+    }
     final target = aiming && p != null && starIndex < stars.length
         ? SkyGuide.horizontal(stars[starIndex].star, p.latitude, p.longitude,
             DateTime.now().toUtc()) : null;
@@ -461,7 +842,8 @@ class _GuidedHomeState extends State<GuidedHome> with WidgetsBindingObserver {
             direction!.magneticAzimuthDeg) : null;
     final upTurn = target != null && direction != null
         ? target.altitudeDeg - direction!.altitudeDeg : null;
-    return Scaffold(appBar: AppBar(title: const Text('Shape-ify'),
+    final liveCapture = aiming && camera?.value.isInitialized == true;
+    return Scaffold(appBar: liveCapture ? null : AppBar(title: const Text('Shape-ify'),
         actions: [IconButton(tooltip: 'Group sessions', icon: const Icon(Icons.group_outlined),
           onPressed: _openSessions),
           IconButton(tooltip: 'Results & sharing',
@@ -470,56 +852,7 @@ class _GuidedHomeState extends State<GuidedHome> with WidgetsBindingObserver {
       body: SafeArea(child: loading
           ? const Center(child: CircularProgressIndicator())
           : aiming && camera != null && camera!.value.isInitialized
-              ? Column(children: [
-                  Padding(padding: const EdgeInsets.all(14), child: Column(children: [
-                    Text('Star ${starIndex + 1} of ${stars.length}: ${target!.star.name}',
-                        style: Theme.of(context).textTheme.headlineSmall),
-                    const Text('Look with your eyes first. Aim the REAR camera at the star.'),
-                  ])),
-                  Expanded(child: LayoutBuilder(builder: (context, available) => Center(
-                    child: SizedBox(
-                      width: math.min(320, available.maxWidth),
-                      height: math.min(240, available.maxHeight),
-                      child: ClipRRect(borderRadius: BorderRadius.circular(14),
-                        child: Stack(fit: StackFit.expand, children: [
-                    CameraPreview(camera!),
-                    const Center(child: IgnorePointer(child: Icon(Icons.crop_free,
-                        color: Colors.amberAccent, size: 130))),
-                    if (direction == null) const Center(child: Card(child: Padding(
-                        padding: EdgeInsets.all(8),
-                        child: Text('Waiting for motion and magnetic sensors…')))),
-                    if (direction != null) Positioned(left: 12, bottom: 12,
-                        child: HeadingGauge(headingDeg: direction!.magneticAzimuthDeg)),
-                    if (direction != null) Positioned(right: 12, top: 12,
-                        child: ElevationGauge(elevationDeg: direction!.altitudeDeg)),
-                  ])))))),
-                  Container(width: double.infinity, color: Colors.black87,
-                      padding: const EdgeInsets.all(14), child: Column(children: [
-                        if (azTurn == null || upTurn == null)
-                          const Text('Hold the phone steady',
-                            style: TextStyle(color: Colors.white, fontSize: 17))
-                        else ...[
-                          Text(azTurn.abs() < 18 ? 'Direction close' :
-                            'Turn ${azTurn > 0 ? 'right' : 'left'} about ${azTurn.abs().round()}°',
-                            textAlign: TextAlign.center,
-                            style: const TextStyle(color: Colors.white, fontSize: 17)),
-                          Text(upTurn.abs() < 18 ? 'Height close' :
-                            '${upTurn > 0 ? 'Aim higher' : 'Aim lower'} about ${upTurn.abs().round()}°',
-                            textAlign: TextAlign.center,
-                            style: const TextStyle(color: Colors.white, fontSize: 17)),
-                        ],
-                        const Text('Compass is magnetic and approximate. Guide may be off.',
-                            style: TextStyle(color: Colors.white70)),
-                        const SizedBox(height: 8),
-                        const Text('Tap when the star is centered in the screen and you can see it with your own eyes.',
-                          textAlign: TextAlign.center, style: TextStyle(color: Colors.white)),
-                        const SizedBox(height: 8),
-                        FilledButton(
-                          onPressed: direction == null || captureInProgress ? null : _capture,
-                          child: Text(captureInProgress ? 'Recording ${target.star.name}…' :
-                            'Star centered — record ${target.star.name}')),
-                      ])),
-                ])
+              ? _captureView(context, target, azTurn, upTurn)
               : aiming && demo
                   ? Center(child: Column(mainAxisSize: MainAxisSize.min, children: [
                       const CircularProgressIndicator(),
@@ -528,84 +861,30 @@ class _GuidedHomeState extends State<GuidedHome> with WidgetsBindingObserver {
                         '${stars[starIndex].star.name}'),
                       const Text('Moving to the next star…'),
                     ]))
-                  : ActionFirstScroll(
-                      actionId: session?.plan == null ? 'join-group' : p == null
-                        ? 'locate' :
-                        completed ? 'view-results' :
-                          includedInPlan && plannedWindowOpen && darkNow &&
-                          sharedStarsVisibleNow ? 'start-aiming' : null,
-                      builder: (scrollController) => ListView(
-                        controller: scrollController,
-                        padding: const EdgeInsets.all(20), children: [
-                  Text(session?.plan == null
-                      ? 'Join a group to choose stars together'
-                      : 'The group will use these same 3 stars',
-                      style: Theme.of(context).textTheme.headlineSmall),
-                  const SizedBox(height: 12),
-                  if (error != null) Card(color: Theme.of(context).colorScheme.errorContainer,
-                      child: Padding(padding: const EdgeInsets.all(12), child: Text(error!))),
-                  if (session?.plan == null) FilledButton.icon(
-                    onPressed: _openSessions,
-                    icon: const Icon(Icons.group_outlined),
-                    label: const Text('Create or join a group'))
-                  else if (p == null) FilledButton(
-                    onPressed: locating ? null : _locate,
-                    child: const Text('Use my location'))
-                  else if (completed) FilledButton.icon(
-                    onPressed: _openRecords,
-                    icon: const Icon(Icons.insights_outlined),
-                    label: const Text('View results'))
-                  else FilledButton.icon(
-                    onPressed: includedInPlan && plannedWindowOpen &&
-                      darkNow && sharedStarsVisibleNow ? _start : null,
-                    icon: const Icon(Icons.camera_alt_outlined),
-                    label: const Text('Start star observations')),
-                  if (completed && relay != null && session?.id == relay!.code)
-                    OutlinedButton.icon(
-                      onPressed: _openWebResults,
-                      icon: const Icon(Icons.open_in_new),
-                      label: const Text('View results on website')),
-                  const SizedBox(height: 12),
-                  if (p == null) ...[
-                    if (locating) const LinearProgressIndicator(),
-                    Text(locating ? 'Finding your location. Group setup is available now.'
-                      : 'Location is needed before choosing stars.'),
-                    TextButton(onPressed: locating ? null : _locate,
-                      child: const Text('Retry location')),
-                    const SizedBox(height: 8),
-                  ],
-                  if (p != null) ...[
-                    Text('Location accuracy: about ${p.accuracy.round()} m · Station $observer'),
-                    if (session?.plan == null)
-                      const Text('Share an approximate location with the organizer, then import the group sky plan.'),
-                    if (session?.plan != null && !includedInPlan)
-                      const Text('Your station is outside this plan because it has no dark sky at the shared time. Your location report is still saved; ask the organizer for a later group plan.'),
-                    const SizedBox(height: 8),
-                    if (session?.plan != null && !plannedWindowOpen && !session!.plan!.distributed)
-                      Text('Shared observing time: ${session!.plan!.targetUtc.toLocal()}. Capture opens within 45 minutes of that time.'),
-                    if (session?.plan?.distributed == true && !plannedWindowOpen)
-                      Text('Your scheduled sky window: ${session!.plan!.windows.first.startUtc.toLocal()}–${session!.plan!.windows.first.endUtc.toLocal()}. You remain in this group.'),
-                    if (session?.plan != null && !darkNow)
-                      const Text('Measurements open after dark at your location.'),
-                    if (session?.plan != null && darkNow && !sharedStarsVisibleNow)
-                      const Text('One or more group stars are outside the usable sky here now. Try at the planned time or ask for a revised plan.'),
-                    if (session?.plan != null &&
-                        stars.any((target) => target.altitudeDeg < 12 || target.altitudeDeg > 85))
-                      const Text('At the planned time, a shared star is outside the usable sky from this location.'),
-                    for (var i = 0; i < stars.length; i++)
-                      Card(child: ListTile(leading: CircleAvatar(child: Text('${i + 1}')),
-                          title: Text(stars[i].star.name),
-                          subtitle: Text(stars[i].altitudeDeg < 0
-                              ? 'Below the horizon here at the planned time'
-                              : 'Approx. ${stars[i].altitudeDeg.round()}° high · ${stars[i].azimuthDeg.round()}° from true north'))),
-                    const SizedBox(height: 10),
-                    if (completed) const Card(child: Padding(padding: EdgeInsets.all(14),
-                        child: Text('Three stars recorded. The group will publish the results to every phone.'))),
-                    TextButton(onPressed: locating ? null : _locate,
-                      child: Text(locating ? 'Refreshing location…' : 'Refresh location & stars')),
-                  ],
-                  const SizedBox(height: 12),
-                  const Text('No photo or video is saved. Location, time and sensor direction stay on this phone until you choose to share. Confirm each star with your own eyes.'),
-                ]))));
+                  : completed && relay != null
+                    ? _reviewReadings()
+                    : _observationReady(context)));
   }
+}
+
+class _StarReticle extends CustomPainter {
+  const _StarReticle();
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    final centre = size.center(Offset.zero);
+    final radius = size.width * .36;
+    final stroke = Paint()
+      ..color = const Color(0xFFFF464B)
+      ..strokeWidth = 1.5
+      ..style = PaintingStyle.stroke;
+    canvas.drawCircle(centre, radius, stroke);
+    for (final axis in const [Offset(1, 0), Offset(-1, 0), Offset(0, 1), Offset(0, -1)]) {
+      canvas.drawLine(centre + axis * (radius - 5),
+        centre + axis * (radius + 8), stroke);
+    }
+  }
+
+  @override
+  bool shouldRepaint(covariant _StarReticle oldDelegate) => false;
 }
