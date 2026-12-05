@@ -40,8 +40,14 @@ class RoundhoundApp extends StatelessWidget {
       primary: primary,
       onPrimary: Colors.black,
       surface: _surface,
+      onSurface: const Color(0xffedf1fa),
+      onSurfaceVariant: const Color(0xffb9c5d8),
+      outline: const Color(0xff586b89),
     );
   }
+
+  static Color _buttonCenter(Color accent) =>
+      Color.lerp(accent, const Color(0xff170a2a), .32)!;
 
   static Widget _glossyButton(
       BuildContext context, Set<WidgetState> states, Widget? child) {
@@ -59,8 +65,8 @@ class RoundhoundApp extends StatelessWidget {
           end: Alignment.bottomCenter,
           colors: [
             Color.lerp(accent, Colors.white, pressed ? .10 : .32)!,
-            accent,
-            accent,
+            _buttonCenter(accent),
+            _buttonCenter(accent),
             Color.lerp(accent, Colors.white, pressed ? .06 : .19)!,
           ],
           stops: const [0, .25, .76, 1],
@@ -86,14 +92,26 @@ class RoundhoundApp extends StatelessWidget {
           borderRadius: BorderRadius.all(Radius.circular(10)),
         ),
       ),
+      outlinedButtonTheme: OutlinedButtonThemeData(
+        style: OutlinedButton.styleFrom(
+          backgroundColor: const Color(0xff101c30),
+          foregroundColor: _colorScheme.onSurface,
+          side: const BorderSide(color: Color(0xff334361)),
+          shape: const RoundedRectangleBorder(borderRadius: _buttonRadius),
+          minimumSize: const Size(48, 44),
+        ),
+      ),
       filledButtonTheme: FilledButtonThemeData(
         style: ButtonStyle(
           shape: const WidgetStatePropertyAll(
             RoundedRectangleBorder(borderRadius: _buttonRadius),
           ),
           minimumSize: const WidgetStatePropertyAll(Size(48, 44)),
-          foregroundColor: WidgetStateProperty.resolveWith((states) =>
-            states.contains(WidgetState.disabled) ? null : _colorScheme.onPrimary),
+          foregroundColor: WidgetStateProperty.resolveWith((states) {
+            if (states.contains(WidgetState.disabled)) return null;
+            final luminance = _buttonCenter(_colorScheme.primary).computeLuminance();
+            return luminance > .179 ? Colors.black : Colors.white;
+          }),
           backgroundBuilder: _glossyButton,
         ),
       ),
