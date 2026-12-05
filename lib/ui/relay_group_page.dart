@@ -203,7 +203,9 @@ class _RelayGroupPageState extends State<RelayGroupPage> {
   Map<String, dynamic>? state;
   Timer? polling;
   String? error;
+  String? locationError;
   bool busy = false;
+  bool reportingLocation = false;
   bool finding = false;
   bool refreshing = false;
   bool revisingPlan = false;
@@ -450,10 +452,11 @@ class _RelayGroupPageState extends State<RelayGroupPage> {
 
   Future<void> _updateReportedLocation() async {
     final current = identity;
-    if (current == null || busy) return;
+    if (current == null || busy || !mounted) return;
     setState(() {
       busy = true;
-      error = null;
+      reportingLocation = true;
+      locationError = null;
     });
     try {
       final fix = await (() async {
@@ -490,16 +493,21 @@ class _RelayGroupPageState extends State<RelayGroupPage> {
         });
       }
     } on TimeoutException {
-      _showError(
-        StateError(
-          'Location timed out. Try again when the phone has a clear GPS fix.',
-        ),
-      );
+      if (mounted) {
+        setState(() => locationError =
+            'Location timed out. Tap Retry Location to try again.');
+      }
     } catch (e) {
-      _showError(e);
+      if (mounted) {
+        setState(() => locationError =
+            e.toString().replaceFirst('Bad state: ', ''));
+      }
     } finally {
       if (mounted) {
-        setState(() => busy = false);
+        setState(() {
+          busy = false;
+          reportingLocation = false;
+        });
       }
     }
   }
@@ -959,7 +967,10 @@ class _RelayGroupPageState extends State<RelayGroupPage> {
       final acknowledged = member['acknowledged'] == true;
       final ready = showReadings ? count == 3 : member['hasSite'] == true;
       final status = member['excluded'] == true ? 'Excluded'
-          : !showReadings ? (ready ? 'Location ready' : 'Waiting for location')
+          : !showReadings
+            ? (self && reportingLocation ? 'Getting your location…'
+                : self && locationError != null ? locationError!
+                : ready ? 'Location ready' : 'Waiting for location')
           : acknowledged ? 'Acknowledged'
           : ready ? 'Submitted · awaiting review'
           : member['reserved'] == true ? 'Reserved · later window'
@@ -1107,6 +1118,13 @@ class _RelayGroupPageState extends State<RelayGroupPage> {
                 if (phase == 'lobby') ...[
                   Text('${members.length}${groupSettings.targetSize == null ? '' : ' / ${groupSettings.targetSize}'} joined',
                     style: Theme.of(context).textTheme.titleMedium),
+                  if (ownSite == null || locationError != null)
+                    OutlinedButton.icon(
+                      onPressed: busy ? null : _updateReportedLocation,
+                      icon: const Icon(Icons.my_location_outlined),
+                      label: Text(reportingLocation ? 'Getting Your Location…'
+                          : locationError != null ? 'Retry Location' : 'Report My Location'),
+                    ),
                   for (final member in members)
                     memberRow(member, showReadings: false),
                   if (groupSettings.targetSize case final int target)
@@ -1255,10 +1273,14 @@ class _RelayGroupPageState extends State<RelayGroupPage> {
                 ] else
                   const Text('Connecting to the group…'),
                 if (['lobby', 'planning', 'observing'].contains(phase) &&
+                    (phase != 'lobby' || (ownSite != null && locationError == null)) &&
                     members.every((member) => (member['received'] as List).isEmpty))
                   TextButton.icon(onPressed: busy ? null : _updateReportedLocation,
                     icon: const Icon(Icons.my_location_outlined),
                     label: Text(ownSite == null ? 'Report My Location' : 'Refresh My Location')),
+                if (phase != 'lobby' && locationError != null)
+                  Text(locationError!,
+                    style: TextStyle(color: Theme.of(context).colorScheme.error)),
 
                 TextButton(
                   onPressed: busy ? null : _refresh,

@@ -2,6 +2,7 @@ import 'dart:convert';
 import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter/material.dart'
     show CircularProgressIndicator, MaterialApp, Opacity, Size, SizedBox, ValueKey;
 import 'package:shared_preferences/shared_preferences.dart';
@@ -60,6 +61,21 @@ void main() {
           }
           await waitFor('Group Lobby');
           expect(find.text('Location ready'), findsNWidgets(3));
+          const geolocator = MethodChannel('flutter.baseflow.com/geolocator');
+          final messenger = tester.binding.defaultBinaryMessenger;
+          messenger.setMockMethodCallHandler(geolocator, (call) async {
+            expect(call.method, 'isLocationServiceEnabled');
+            return false;
+          });
+          try {
+            await tester.ensureVisible(find.text('Refresh My Location'));
+            await tester.tap(find.text('Refresh My Location'));
+            await waitFor('Retry Location');
+            expect(find.text('Turn on phone location services and try again.'),
+              findsOneWidget);
+          } finally {
+            messenger.setMockMethodCallHandler(geolocator, null);
+          }
           await tester.ensureVisible(find.text('Plan Observation'));
           await tester.tap(find.text('Plan Observation'));
           await waitFor('Observation Plan');
