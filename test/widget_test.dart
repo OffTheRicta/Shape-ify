@@ -18,6 +18,21 @@ import 'package:roundhound/ui/relay_group_page.dart';
 class _LocalRelayHttp extends HttpOverrides {}
 
 void main() {
+  testWidgets('group shortcut separates create and join', (tester) async {
+    SharedPreferences.setMockInitialValues({});
+    await tester.pumpWidget(const MaterialApp(home: RelayGroupPage()));
+    await tester.pumpAndSettle();
+    expect(find.text('Five-letter group code'), findsNothing);
+    await tester.tap(find.text('Create Group'));
+    await tester.pumpAndSettle();
+    expect(find.text('Group name (optional)'), findsOneWidget);
+    expect(find.text('Five-letter group code'), findsNothing);
+    await tester.ensureVisible(find.text('Next'));
+    await tester.tap(find.text('Next'));
+    await tester.pumpAndSettle();
+    expect(find.text('Experiment Settings'), findsOneWidget);
+  });
+
   testWidgets('the organiser sees separate lobby, planning and progress views', (tester) async {
     await tester.runAsync(() async {
       await HttpOverrides.runWithHttpOverrides(() async {

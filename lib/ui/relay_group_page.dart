@@ -204,6 +204,7 @@ class _RelayGroupPageState extends State<RelayGroupPage> {
   Timer? polling;
   String? error;
   String? locationError;
+  late GroupEntry? entry;
   bool busy = false;
   bool reportingLocation = false;
   bool finding = false;
@@ -229,6 +230,7 @@ class _RelayGroupPageState extends State<RelayGroupPage> {
   @override
   void initState() {
     super.initState();
+    entry = widget.entry;
     currentLatitude = widget.latitude;
     currentLongitude = widget.longitude;
     code.addListener(() {
@@ -354,7 +356,7 @@ class _RelayGroupPageState extends State<RelayGroupPage> {
   Future<void> _enter({required bool master}) async {
     if (busy) return;
     var settings = const GroupSettings();
-    if (master && widget.entry == GroupEntry.create) {
+    if (master) {
       final chosen = await Navigator.of(context).push<GroupSettings>(
         MaterialPageRoute(builder: (_) => _ExperimentSettingsPage(
           name: groupName.text.trim(), minimum: minimumObservers, target: targetSize,
@@ -997,7 +999,7 @@ class _RelayGroupPageState extends State<RelayGroupPage> {
     final needsReview = activeMembers.where((member) =>
       (member['received'] as List).length == 3 &&
       member['acknowledged'] != true).length;
-    final title = current == null ? switch (widget.entry) {
+    final title = current == null ? switch (entry) {
       GroupEntry.create => 'Create Group',
       GroupEntry.join => 'Join Group',
       null => 'Group',
@@ -1020,12 +1022,25 @@ class _RelayGroupPageState extends State<RelayGroupPage> {
               if (current == null || phase == 'lobby' || phase == 'planning')
                 Center(child: Image.asset('assets/shapeify-signature.png',
                   width: 180, excludeFromSemantics: true)),
-              if (current == null) ...[
+              if (current == null && entry == null) ...[
+                const SizedBox(height: 16),
+                FilledButton.icon(
+                  onPressed: () => setState(() => entry = GroupEntry.create),
+                  icon: const Icon(Icons.group_add_outlined),
+                  label: const Text('Create Group'),
+                ),
+                const SizedBox(height: 8),
+                OutlinedButton.icon(
+                  onPressed: () => setState(() => entry = GroupEntry.join),
+                  icon: const Icon(Icons.groups_outlined),
+                  label: const Text('Join Group'),
+                ),
+              ] else if (current == null) ...[
                 Text(
-                  switch (widget.entry) {
+                  switch (entry) {
                     GroupEntry.create => 'Your group gets a five-letter invite code.',
                     GroupEntry.join => 'Enter the five-letter code from your organizer.',
-                    null => 'Create a group or enter the five-letter code from your organizer.',
+                    null => '',
                   },
                 ),
                 if (!demo)
@@ -1034,7 +1049,7 @@ class _RelayGroupPageState extends State<RelayGroupPage> {
                     child: Text('Real observations join the public collection. '
                       'The public map shifts station locations.'),
                   ),
-                if (widget.entry == GroupEntry.create) ...[
+                if (entry == GroupEntry.create) ...[
                   TextField(controller: groupName, maxLength: 50,
                     decoration: const InputDecoration(labelText: 'Group name (optional)')),
                   DropdownButtonFormField<int>(
@@ -1066,7 +1081,7 @@ class _RelayGroupPageState extends State<RelayGroupPage> {
                     labelText: 'Your tag (optional)',
                   ),
                 ),
-                if (widget.entry != GroupEntry.create) TextField(
+                if (entry == GroupEntry.join) TextField(
                   controller: code,
                   maxLength: 5,
                   textCapitalization: TextCapitalization.characters,
@@ -1078,17 +1093,11 @@ class _RelayGroupPageState extends State<RelayGroupPage> {
                   spacing: 10,
                   runSpacing: 8,
                   children: [
-                    if (widget.entry != GroupEntry.join) FilledButton(
+                    if (entry == GroupEntry.create) FilledButton(
                       onPressed: busy ? null : () => _enter(master: true),
-                      child: Text(widget.entry == GroupEntry.create ? 'Next' : 'Create group'),
+                      child: const Text('Next'),
                     ),
-                    if (widget.entry == GroupEntry.join) FilledButton(
-                      onPressed: busy || code.text.trim().length != 5
-                          ? null
-                          : () => _enter(master: false),
-                      child: const Text('Join group'),
-                    ),
-                    if (widget.entry == null) OutlinedButton(
+                    if (entry == GroupEntry.join) FilledButton(
                       onPressed: busy || code.text.trim().length != 5
                           ? null
                           : () => _enter(master: false),
