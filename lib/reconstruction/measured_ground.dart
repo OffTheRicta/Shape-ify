@@ -1,6 +1,6 @@
 import 'dart:math' as math;
 
-import 'spatial_fit.dart' show SpatialVector;
+import 'spatial_vector.dart';
 
 /// One measured elevation and its expected direction in a shared star frame.
 /// The caller must establish that frame and account for timing uncertainty.

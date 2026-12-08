@@ -6,6 +6,7 @@ import 'package:roundhound/astronomy/sky.dart';
 import 'package:roundhound/measurement/observation.dart';
 import 'package:roundhound/reconstruction/layout.dart';
 import 'package:roundhound/reconstruction/spatial_fit.dart';
+import 'package:roundhound/reconstruction/station_results_fit.dart';
 import 'package:roundhound/ui/result_plots.dart';
 
 List<Observation> readings(
@@ -48,6 +49,40 @@ List<Observation> readings(
 }
 
 void main() {
+  test('phone results preserve measured tilts when GPS changes', () {
+    final source = readings('A', -33, 151, magnetic: true);
+    final shifted = [
+      for (final item in source)
+        Observation.fromJson({
+          ...item.toJson(),
+          'latitude': 17,
+          'longitude': -70,
+          'elevationM': 5100,
+          'positionUncertaintyM': 3000,
+        }),
+    ];
+    final original = StationResultsFit.orientation(source)!;
+    final changed = StationResultsFit.orientation(shifted)!;
+    expect(original.tiltTo(changed), closeTo(0, 1e-9));
+    expect(original.elevationResidualsDeg, everyElement(closeTo(0, 1e-6)));
+  });
+
+  test(
+    'phone placement can report centres with an unresolved measured tilt',
+    () {
+      final results = StationResultsFit.solve(
+        StationLayout.arrange([
+          ...readings('A', 0, 0),
+          ...readings('B', 0, 20),
+          readings('C', 30, 10).first,
+        ]),
+      );
+      expect(results.centresM, hasLength(3));
+      expect(results.orientations[2], isNull);
+      expect(results.spatialRmsM, closeTo(0, 1e-5));
+    },
+  );
+
   test('timestamped magnetic rays recover the local up direction', () {
     final fit = StationOrientation.fit(
       readings('A', -33, 151, magnetic: true),

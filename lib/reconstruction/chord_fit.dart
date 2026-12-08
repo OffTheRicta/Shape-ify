@@ -1,6 +1,6 @@
 import 'dart:math' as math;
 
-import 'spatial_fit.dart' show SpatialVector;
+import 'spatial_vector.dart';
 
 class StationChord {
   final int from, to;
@@ -30,12 +30,14 @@ class ChordLayout {
 /// remain distance-equivalent. Tile orientations are not position inputs.
 class ChordComparison {
   final ChordLayout planar, spatial;
+  final List<int> referenceStations;
 
-  const ChordComparison._(this.planar, this.spatial);
+  const ChordComparison._(this.planar, this.spatial, this.referenceStations);
 
   /// The initial implementation needs a complete graph and a resolved
   /// reference triangle. Incomplete or degenerate input returns no layout.
-  static ChordComparison? fit(int count, List<StationChord> chords) {
+  static ChordComparison? fit(int count, List<StationChord> input) {
+    final chords = input;
     if (count < 3 || chords.length != count * (count - 1) ~/ 2) return null;
     final distances = List.generate(count, (_) => List.filled(count, 0.0));
     var span = 0.0;
@@ -58,7 +60,39 @@ class ChordComparison {
     }
     double d(int a, int b) => distances[a][b] / span;
     double square(double x) => x * x;
-    final ab = d(0, 1), ac = d(0, 2), bc = d(1, 2);
+    final uncertainty = List.generate(count, (_) => List.filled(count, 0.0));
+    for (final edge in chords) {
+      uncertainty[edge.from][edge.to] = uncertainty[edge.to][edge.from] =
+          edge.uncertaintyMetres / span;
+    }
+    var best = 0.0;
+    var reference = <int>[];
+    for (var i = 0; i < count; i++) {
+      for (var j = i + 1; j < count; j++) {
+        for (var k = j + 1; k < count; k++) {
+          final a = d(i, j), b = d(i, k), c = d(j, k);
+          final h = (a + b + c) / 2;
+          final areaSquared = h * (h - a) * (h - b) * (h - c);
+          final penalty =
+              1 + uncertainty[i][j] + uncertainty[i][k] + uncertainty[j][k];
+          final score = areaSquared / square(penalty);
+          if (score > best) {
+            best = score;
+            reference = [i, j, k];
+          }
+        }
+      }
+    }
+    if (best <= 1e-14) return null;
+    final order = [
+      ...reference,
+      for (var i = 0; i < count; i++)
+        if (!reference.contains(i)) i,
+    ];
+    double orderedDistance(int a, int b) => d(order[a], order[b]);
+    final ab = orderedDistance(0, 1),
+        ac = orderedDistance(0, 2),
+        bc = orderedDistance(1, 2);
     final cx = (square(ab) + square(ac) - square(bc)) / (2 * ab);
     final cySquared = square(ac) - square(cx);
     if (cySquared <= 1e-12) return null;
@@ -69,7 +103,9 @@ class ChordComparison {
       SpatialVector(cx, cy, 0),
     ];
     for (var i = 3; i < count; i++) {
-      final ai = d(0, i), bi = d(1, i), ci = d(2, i);
+      final ai = orderedDistance(0, i),
+          bi = orderedDistance(1, i),
+          ci = orderedDistance(2, i);
       final x = (square(ab) + square(ai) - square(bi)) / (2 * ab);
       final y = (square(ac) + square(ai) - square(ci) - 2 * cx * x) / (2 * cy);
       final z = math.sqrt(math.max(0, square(ai) - square(x) - square(y)));
@@ -77,7 +113,7 @@ class ChordComparison {
         final point = SpatialVector(x, y, height);
         var error = 0.0;
         for (var j = 3; j < i; j++) {
-          error += square((point - seed[j]).length - d(j, i));
+          error += square((point - seed[j]).length - orderedDistance(j, i));
         }
         return error;
       }
@@ -91,12 +127,21 @@ class ChordComparison {
     final totalWeight = weights.reduce((a, b) => a + b);
     if (!totalWeight.isFinite) return null;
 
+    final orderedChords = [
+      for (final edge in chords)
+        StationChord(
+          order.indexOf(edge.from),
+          order.indexOf(edge.to),
+          edge.metres,
+          edge.uncertaintyMetres,
+        ),
+    ];
     ChordLayout solve({
       required bool planar,
       required List<SpatialVector> start,
     }) {
       List<double> residuals(List<SpatialVector> points) => [
-        for (final edge in chords)
+        for (final edge in orderedChords)
           (points[edge.from] - points[edge.to]).length - edge.metres / span,
       ];
       double cost(List<double> errors) {
@@ -114,8 +159,8 @@ class ChordComparison {
       var score = cost(errors);
       for (var iteration = 0; iteration < 600; iteration++) {
         final gradients = List.filled(count, SpatialVector.zero);
-        for (var i = 0; i < chords.length; i++) {
-          final e = chords[i];
+        for (var i = 0; i < orderedChords.length; i++) {
+          final e = orderedChords[i];
           final delta = points[e.from] - points[e.to];
           if (delta.length < 1e-12) continue;
           final g = delta.unit.scale(errors[i] * weights[i] / totalWeight);
@@ -149,7 +194,9 @@ class ChordComparison {
         if (!improved) break;
       }
       return ChordLayout._(
-        List.unmodifiable(points.map((p) => p.scale(span))),
+        List.unmodifiable([
+          for (var i = 0; i < count; i++) points[order.indexOf(i)].scale(span),
+        ]),
         List.unmodifiable(errors.map((e) => e * span)),
         score,
       );
@@ -163,6 +210,7 @@ class ChordComparison {
       spatial.weightedSquaredError < planar.weightedSquaredError
           ? spatial
           : planar,
+      List.unmodifiable(reference),
     );
   }
 }

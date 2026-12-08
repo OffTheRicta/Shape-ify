@@ -1,7 +1,8 @@
 import 'dart:math' as math;
 import 'package:flutter/material.dart';
 import '../reconstruction/layout.dart';
-import '../reconstruction/spatial_fit.dart';
+import '../reconstruction/spatial_vector.dart';
+import '../reconstruction/station_results_fit.dart';
 
 /// Flat observation reference and model-dependent spatial station fit.
 class ResultPlots extends StatefulWidget {
@@ -50,7 +51,7 @@ class ResultViewportFit {
 
 class _ResultPlotsState extends State<ResultPlots> {
   bool globe = false;
-  bool allPairs = false;
+  bool allPairs = true;
   bool dragRotates = false;
   double flatYaw = .35, flatPitch = .38;
   int selected = 0;
@@ -62,7 +63,7 @@ class _ResultPlotsState extends State<ResultPlots> {
   String? fittedKey;
   final stageHeader = GlobalKey();
   List<StationPoint>? fitInput;
-  SpatialFit? spatialFit;
+  StationResultsFit? spatialFit;
 
   @override
   void initState() {
@@ -149,7 +150,7 @@ class _ResultPlotsState extends State<ResultPlots> {
     final chosen = records[selectedIndex];
     if (!identical(fitInput, records)) {
       fitInput = records;
-      spatialFit = SpatialFit.solve(records);
+      spatialFit = StationResultsFit.solve(records);
       fittedKey = null;
     }
     final fit = globe ? spatialFit : null;
@@ -264,23 +265,23 @@ class _ResultPlotsState extends State<ResultPlots> {
         title: const Text('Straight lines between every station'),
         subtitle: Text(solved ? '$pairCount fitted ${pairCount == 1 ? 'pair' : 'pairs'}'
           : 'Available once the 3D layout is fitted'),
-        value: allPairs,
+        value: solved && allPairs,
         onChanged: solved ? (v) => setState(() => allPairs = v) : null),
       const Text('Drag to move · pinch to zoom · double-tap to refit'),
       if (!globe && trend != null) Card(child: ListTile(
         title: Text('Ground-angle change (best fit): ${trend.angleDeg.toStringAsFixed(2)}°'),
         subtitle: Text('Over ${(trend.spanM / 1000).toStringAsFixed(1)} km '
           '· ${trend.rmsDeg.toStringAsFixed(2)}° fit residual\n'
-          'Uses fitted station directions and GPS-constrained distances.'),
+          'Uses measured elevation tilts and GPS-derived chord distances.'),
       )),
       Text('Station ${selectedIndex + 1}: ${chosen.observation.observer} · '
         '${chosen.observations.length} star readings'
         '${chosen.observation.simulated ? ' · Simulated' : ''}'),
       if (orientation != null)
-        Text('Star residuals ${orientation.residualsDeg.map((r) => '${r.toStringAsFixed(1)}°').join(', ')}. '
-          'Reported angular uncertainty up to ${orientation.reportedAngularUncertaintyDeg}°. '
-          'Reported GPS uncertainty ${chosen.observation.positionUncertaintyM} m. '
-          '${orientation.magnetic ? 'Magnetic heading frame fitted.' : 'True headings recorded.'}'),
+        Text('Elevation residuals ${orientation.elevationResidualsDeg.map((r) => '${r.toStringAsFixed(1)}°').join(', ')}. '
+          'Reported GPS uncertainty ${chosen.observation.positionUncertaintyM} m.')
+      else if (globe)
+        const Text('Measured tilt unresolved for this station.'),
       const SizedBox(height: 8),
       if (!globe) ...[
         FilledButton(onPressed: () => _showPlot(true),
@@ -321,11 +322,13 @@ class _ResultPlotsState extends State<ResultPlots> {
           ),
       Card(child: Padding(padding: const EdgeInsets.all(12), child: Text(globe
         ? (solved
-          ? 'Patch orientations use the approximate star catalogue and observation UTC. '
-            'GPS chord lengths and horizontal bearings use WGS84 and reported elevations. '
-            'Baseline RMS disagreement ${fit!.baselineRmsM!.toStringAsFixed(1)} m. '
-            'Bearing RMS disagreement ${fit.bearingRmsDeg!.toStringAsFixed(1)}°. '
-            'Centres are relative to their centroid. The fit assumes no baseline slope or surface.'
+          ? 'Tile tilts use measured elevations, the star catalogue and UTC. '            'The displayed rays use measured elevation and catalogue direction. '
+            'GPS-derived WGS84 chord lengths determine station placement. '
+            'The display frame is registered to GPS after the fit. '
+            'Baseline RMS disagreement ${fit!.spatialRmsM!.toStringAsFixed(1)} m. '
+            'Planar chord RMS ${fit.planarRmsM!.toStringAsFixed(1)} m. '
+            '${fit.reflectionUnresolved ? 'GPS precision leaves the reflection unresolved. ' : ''}'
+            'These residuals describe this fit, including its GPS dependence.'
           : fit?.unavailableReason ?? 'Waiting for a fitted station layout.')
         : 'Flat reference projection of stations and original star rays; no measured ground surface is implied.'))),
       if (widget.description != null) ...[
@@ -351,7 +354,7 @@ class _CandidatePainter extends CustomPainter {
   final double zoom;
   final Offset pan;
   final bool allPairs;
-  final SpatialFit? fit;
+  final StationResultsFit? fit;
   const _CandidatePainter(this.stations, this.globe, this.yaw,
     this.pitch, this.spin, this.selected, this.zoom, this.pan, this.allPairs, this.fit);
   Offset _flat(_P3 p, Size size) {
@@ -389,9 +392,8 @@ class _CandidatePainter extends CustomPainter {
       ..style = PaintingStyle.stroke..strokeWidth = 1.5);
   }
   _P3 _viewVector(SpatialVector vector) {
-    final reference = fit!.orientations.first!;
-    return _P3(vector.dot(reference.east), vector.dot(reference.north),
-      vector.dot(reference.up));
+    final [east, north, up] = fit!.displayAxes!;
+    return _P3(vector.dot(east), vector.dot(north), vector.dot(up));
   }
 
   List<_P3> _coordinates() {
@@ -481,24 +483,31 @@ class _CandidatePainter extends CustomPainter {
         final centre = coords[i];
         final c = i == selected ? const Color(0xffffe79c)
           : const Color(0xff6be0e9);
-        final orientation = fit?.centresM == null ? null : fit!.orientations[i];
-        _disc(canvas, project, centre,
-          orientation == null ? const _P3(1, 0, 0) : _viewVector(orientation.east),
-          orientation == null ? const _P3(0, 1, 0) : _viewVector(orientation.north),
-          c, 1);
-        for (var j = 0; j < stations[i].observations.length && j < 3; j++) {
-          final reading = stations[i].observations[j];
-          final ray = reading.localRay;
-          final direction = orientation == null
-              ? _P3(ray[0], ray[1], ray[2])
-              : _viewVector(orientation.ray(reading));
-          final residual = orientation?.residualsDeg[j];
-          final color = residual == null
-              ? const Color(0xffffdc69)
-              : Color.lerp(const Color(0xffffdc69), const Color(0xfff44336),
-                  (residual / 15).clamp(0.0, 1.0))!;
-          _line(canvas, project(centre), project(centre + direction.scale(.37 / zoom)),
-            color, stroke: 2);
+        final orientation = fit?.orientations[i];
+        if (orientation == null) {
+          canvas.drawCircle(project(centre), 5, Paint()..color = c
+            ..style = PaintingStyle.stroke..strokeWidth = 1.5);
+        } else {
+          final up = orientation.up;
+          final axis = up.z.abs() > .9 ? const SpatialVector(0, 1, 0) : SpatialVector.pole;
+          final east = axis.cross(up).unit;
+          final north = up.cross(east);
+          _disc(canvas, project, centre, _viewVector(east), _viewVector(north), c, 1);
+          for (var j = 0; j < stations[i].observations.length && j < 3; j++) {
+            final reading = stations[i].observations[j];
+            final star = StationResultsFit.starDirection(reading);
+            if (star == null) continue;
+            final horizontal = star - up.scale(star.dot(up));
+            if (horizontal.length < 1e-9) continue;
+            final elevation = reading.altitudeDeg * math.pi / 180;
+            final direction = _viewVector(horizontal.unit.scale(math.cos(elevation)) +
+              up.scale(math.sin(elevation)));
+            final residual = orientation.elevationResidualsDeg[j].abs();
+            final color = Color.lerp(const Color(0xffffdc69), const Color(0xfff44336),
+              (residual / 15).clamp(0.0, 1.0))!;
+            _line(canvas, project(centre), project(centre + direction.scale(.37 / zoom)),
+              color, stroke: 2);
+          }
         }
         _label(canvas, (i + 1).toString(),
           project(centre) + const Offset(4, 8), c);

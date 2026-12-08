@@ -14,7 +14,9 @@ import '../protocol/group_plan.dart';
 import 'relay_group_page.dart';
 import '../solver/comparison.dart';
 import '../reconstruction/layout.dart';
-import '../reconstruction/spatial_fit.dart';
+import '../reconstruction/measured_ground.dart';
+import '../reconstruction/spatial_vector.dart';
+import '../reconstruction/station_results_fit.dart';
 import '../astronomy/visibility.dart' as star;
 import 'station_diagram.dart';
 import 'result_plots.dart';
@@ -304,8 +306,8 @@ class _HomePageState extends State<HomePage> {
     final pairs=ComparisonSolver.all(activeReadings);
     final stations = StationLayout.arrange(activeReadings);
     final fittedNormals = online
-        ? stations.map((station) => StationOrientation.fit(station.observations))
-            .whereType<StationOrientation>().map((orientation) => orientation.up).toList()
+        ? stations.map((station) => StationResultsFit.orientation(station.observations))
+            .whereType<MeasuredGround>().map((orientation) => orientation.up).toList()
         : <SpatialVector>[];
     final normalSum = fittedNormals.fold(SpatialVector.zero, (sum, normal) => sum + normal);
     final commonPlaneRms = fittedNormals.length >= 2 && normalSum.length > 1e-9

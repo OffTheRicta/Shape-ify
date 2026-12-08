@@ -1,5 +1,5 @@
 name: roundhound
-version: 0.1.49+49
+version: 0.1.50+50
 description: Phone-only star and ground-angle experiment with a message relay.
 publish_to: none
 environment:

@@ -3,25 +3,11 @@ import 'dart:math' as math;
 import '../astronomy/sky.dart';
 import '../measurement/observation.dart';
 import 'layout.dart';
+import 'spatial_vector.dart';
+
+export 'spatial_vector.dart';
 
 const _radians = math.pi / 180;
-
-class SpatialVector {
-  final double x, y, z;
-  const SpatialVector(this.x, this.y, this.z);
-  static const zero = SpatialVector(0, 0, 0);
-  static const pole = SpatialVector(0, 0, 1);
-
-  SpatialVector operator +(SpatialVector b) =>
-      SpatialVector(x + b.x, y + b.y, z + b.z);
-  SpatialVector operator -(SpatialVector b) => this + b.scale(-1);
-  SpatialVector scale(double n) => SpatialVector(x * n, y * n, z * n);
-  double dot(SpatialVector b) => x * b.x + y * b.y + z * b.z;
-  SpatialVector cross(SpatialVector b) =>
-      SpatialVector(y * b.z - z * b.y, z * b.x - x * b.z, x * b.y - y * b.x);
-  double get length => math.sqrt(dot(this));
-  SpatialVector get unit => scale(1 / length);
-}
 
 class _Frame {
   final SpatialVector east, north, up;
@@ -258,7 +244,7 @@ class SpatialFit {
       for (var j = i + 1; j < stations.length; j++) {
         final a = stations[i].observation;
         final b = stations[j].observation;
-        final chord = _ecef(b) - _ecef(a);
+        final chord = gpsDatumPoint(b) - gpsDatumPoint(a);
         final length = chord.length;
         if (length <= a.positionUncertaintyM + b.positionUncertaintyM) {
           return unavailable(
@@ -349,7 +335,7 @@ class SpatialFit {
     );
   }
 
-  static SpatialVector _ecef(Observation o) {
+  static SpatialVector gpsDatumPoint(Observation o) {
     const semiMajorM = 6378137.0;
     const eccentricitySquared = .0066943799901413165;
     final latitude = o.latitude * _radians;
