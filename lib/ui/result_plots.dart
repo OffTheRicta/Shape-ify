@@ -53,7 +53,8 @@ class _ResultPlotsState extends State<ResultPlots> {
   bool globe = false;
   bool allPairs = true;
   bool dragRotates = false;
-  double flatYaw = .35, flatPitch = .38;
+  static const _tiltLimit = math.pi / 2;
+  double flatYaw = .35 + math.pi / 2, flatPitch = .38;
   int selected = 0;
   double zoom = 1;
   Offset pan = Offset.zero;
@@ -208,7 +209,7 @@ class _ResultPlotsState extends State<ResultPlots> {
               final delta = details.focalPointDelta;
               flatYaw = (flatYaw + delta.dx * .01 + math.pi) %
                 (2 * math.pi) - math.pi;
-              flatPitch = (flatPitch + delta.dy * .01).clamp(-1.35, 1.35);
+              flatPitch = (flatPitch + delta.dy * .01).clamp(-_tiltLimit, _tiltLimit);
             } else {
               pan += details.focalPointDelta;
             }
@@ -255,9 +256,9 @@ class _ResultPlotsState extends State<ResultPlots> {
             value * 2 * math.pi - math.pi)),
         _compactSlider(context, title: 'Tilt',
           value: '${(flatPitch * 180 / math.pi).round()}°',
-          position: (flatPitch + 1.35) / 2.7,
+          position: (flatPitch + _tiltLimit) / math.pi,
           onChanged: (value) => setState(() => flatPitch =
-            value * 2.7 - 1.35)),
+            value * math.pi - _tiltLimit)),
         if (!globe) const Text('The centre axes mark east, north and up.'),
       ],
       if (globe) SwitchListTile(
@@ -358,9 +359,9 @@ class _CandidatePainter extends CustomPainter {
   const _CandidatePainter(this.stations, this.globe, this.yaw,
     this.pitch, this.spin, this.selected, this.zoom, this.pan, this.allPairs, this.fit);
   Offset _flat(_P3 p, Size size) {
-    final x = p.x * math.cos(yaw) + p.z * math.sin(yaw);
-    final z = -p.x * math.sin(yaw) + p.z * math.cos(yaw);
-    final y = p.y * math.cos(pitch) - z * math.sin(pitch);
+    final x = p.x * math.cos(yaw) - p.y * math.sin(yaw);
+    final along = p.x * math.sin(yaw) + p.y * math.cos(yaw);
+    final y = along * math.cos(pitch) - p.z * math.sin(pitch);
     if (fit?.centresM != null) {
       final pixelScale = math.min(size.width, size.height) * .23 * zoom;
       return Offset(size.width / 2 + pan.dx + x * pixelScale,

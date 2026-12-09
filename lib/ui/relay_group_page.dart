@@ -13,6 +13,29 @@ import '../protocol/relay_client.dart';
 
 enum GroupEntry { create, join }
 
+class _TelescopeIcon extends CustomPainter {
+  final Color colour;
+  const _TelescopeIcon(this.colour);
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    canvas.save();
+    canvas.scale(size.width / 22, size.height / 22);
+    final paint = Paint()..color = colour..strokeWidth = 2
+      ..strokeCap = StrokeCap.round;
+    canvas.drawLine(const Offset(3, 12), const Offset(17, 5), paint..strokeWidth = 5);
+    canvas.drawLine(const Offset(17, 2), const Offset(20, 8), paint..strokeWidth = 3);
+    paint.strokeWidth = 2;
+    canvas.drawLine(const Offset(10, 10), const Offset(10, 20), paint);
+    canvas.drawLine(const Offset(10, 12), const Offset(5, 20), paint);
+    canvas.drawLine(const Offset(10, 12), const Offset(15, 20), paint);
+    canvas.restore();
+  }
+
+  @override
+  bool shouldRepaint(_TelescopeIcon oldDelegate) => oldDelegate.colour != colour;
+}
+
 class _ExperimentSettingsPage extends StatefulWidget {
   const _ExperimentSettingsPage({
     required this.name, required this.minimum, required this.target,
@@ -886,8 +909,7 @@ class _RelayGroupPageState extends State<RelayGroupPage> {
         demo ||
         siteAvailable &&
             SkyGuide.sunAltitude(currentLatitude!, currentLongitude!, now) < -6;
-    final starsReady =
-        siteAvailable &&
+    bool starsVisibleAt(double latitude, double longitude) =>
         plan != null &&
         (plan['stars'] as List).every((name) {
           final guideStar = SkyGuide.brightStars.where(
@@ -896,12 +918,14 @@ class _RelayGroupPageState extends State<RelayGroupPage> {
           if (guideStar.isEmpty) return false;
           final altitude = SkyGuide.horizontal(
             guideStar.first,
-            currentLatitude!,
-            currentLongitude!,
+            latitude,
+            longitude,
             now,
           ).altitudeDeg;
           return altitude >= 12 && altitude <= 85;
         });
+    final starsReady = siteAvailable &&
+        starsVisibleAt(currentLatitude!, currentLongitude!);
     final ownMembers = members.where(
       (member) => member['id'] == current?.memberId,
     );
@@ -940,9 +964,10 @@ class _RelayGroupPageState extends State<RelayGroupPage> {
     final published = data?['published'] as Map?;
     final showPlanEditor = current?.master == true &&
         (phase == 'planning' || (canReplan && revisingPlan));
-    final showParticipantPlan = !allThreeReceived &&
-        (showProgress == false ||
-          (showProgress == null && (cameraReady || current?.master == false)));
+    final showParticipantPlan = plan != null &&
+        ((showProgress == false && (!allThreeReceived || current?.master == true)) ||
+          (showProgress == null && !allThreeReceived &&
+            (cameraReady || current?.master == false)));
     final localizations = MaterialLocalizations.of(context);
     String formatLocal(DateTime utc) {
       final local = utc.toLocal();
@@ -962,6 +987,48 @@ class _RelayGroupPageState extends State<RelayGroupPage> {
         ...contents,
       ]),
     );
+
+    final siteByMember = {for (final site in sitesData) site['memberId']: site};
+    Widget skyStatus(Map member) {
+      final id = member['id'];
+      final site = siteByMember[id];
+      final latitude = (site?['latitude'] as num?)?.toDouble();
+      final longitude = (site?['longitude'] as num?)?.toDouble();
+      final located = latitude != null && longitude != null;
+      final insideWindow = plan?['distributed'] == true
+          ? ((plan?['windows'] as Map?)?[id] as List? ?? const []).any((raw) {
+              final start = DateTime.tryParse(raw['startUtc'] as String? ?? '');
+              final end = DateTime.tryParse(raw['endUtc'] as String? ?? '');
+              return start != null && end != null &&
+                  !now.isBefore(start) && !now.isAfter(end);
+            })
+          : duringWindow;
+      final dark = located && insideWindow &&
+          SkyGuide.sunAltitude(latitude, longitude, now) < -6;
+      final visible = located && starsVisibleAt(latitude, longitude);
+      Color colour(bool ready) => !located ? Colors.grey
+          : ready ? Colors.greenAccent : Colors.redAccent;
+      return ListTile(
+        dense: true,
+        title: Text('${member['tag']}'),
+        trailing: Row(mainAxisSize: MainAxisSize.min, children: [
+          Tooltip(
+            message: !located ? 'Location unavailable'
+                : dark ? 'In the dark window' : 'Outside the dark window',
+            child: dark
+                ? Icon(Icons.check_circle, color: colour(true), size: 22)
+                : Text('☯', style: TextStyle(color: colour(false), fontSize: 24)),
+          ),
+          const SizedBox(width: 12),
+          Tooltip(
+            message: !located ? 'Star visibility unavailable'
+                : visible ? 'All target stars in range' : 'Some target stars out of range',
+            child: CustomPaint(size: const Size.square(22),
+              painter: _TelescopeIcon(colour(visible))),
+          ),
+        ]),
+      );
+    }
 
     Widget memberRow(Map member, {required bool showReadings}) {
       final count = (member['received'] as List).length;
@@ -1201,12 +1268,16 @@ class _RelayGroupPageState extends State<RelayGroupPage> {
                     title: Text('Waiting for the Plan'),
                     subtitle: Text('Your organiser is choosing three shared stars.'))),
                 ] else if (phase == 'observing' || published != null) ...[
-                  if (showParticipantPlan && plan != null) ...[
+                  if (showParticipantPlan) ...[
                     section('Target Stars', [
                       for (final name in (plan['stars'] as List))
                         ListTile(dense: true, leading: const Icon(Icons.star_outline),
                           title: Text('$name')),
                     ]),
+                    if (current.master)
+                      section('Participant Sky Status', [
+                        for (final member in members) skyStatus(member),
+                      ]),
                     section('Your Observation Window', [
                       if (plan['distributed'] == true)
                         for (final window in ownWindows)
@@ -1261,7 +1332,7 @@ class _RelayGroupPageState extends State<RelayGroupPage> {
                         child: Text(published['final'] == true ? 'View Results' : 'View Interim Results')),
                     if (allThreeReceived && published == null)
                       const Text('Relay received all three of your readings.'),
-                    if (!allThreeReceived && phase == 'observing')
+                    if (phase == 'observing' && (!allThreeReceived || current.master))
                       TextButton(onPressed: () => setState(() => showProgress = false),
                         child: const Text('My Star Plan')),
                     if (plan?['distributed'] == true && plan?['deadlineUtc'] is String &&

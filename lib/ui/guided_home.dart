@@ -1,7 +1,10 @@
 import 'dart:async';
 import 'dart:math' as math;
 import 'package:camera/camera.dart';
+import 'package:flutter/foundation.dart' show defaultTargetPlatform;
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart'
+    show MethodChannel, MissingPluginException, PlatformException, SystemSound, SystemSoundType;
 import 'package:geolocator/geolocator.dart';
 import 'package:sensors_plus/sensors_plus.dart';
 import 'package:shared_preferences/shared_preferences.dart';
@@ -412,6 +415,8 @@ class _GuidedHomeState extends State<GuidedHome> with WidgetsBindingObserver {
   Future<void> _capture() async {
     if (captureInProgress) return;
     setState(() => captureInProgress = true);
+    final acknowledgement = Future<void>.delayed(const Duration(seconds: 1));
+    unawaited(_playCaptureSound());
     try {
       await _recordCurrentStar();
     } catch (e) {
@@ -420,7 +425,23 @@ class _GuidedHomeState extends State<GuidedHome> with WidgetsBindingObserver {
           SnackBar(content: Text('Could not save this reading: $e')));
       }
     } finally {
+      await acknowledgement;
       if (mounted) setState(() => captureInProgress = false);
+    }
+  }
+
+  Future<void> _playCaptureSound() async {
+    try {
+      if (defaultTargetPlatform == TargetPlatform.android) {
+        await const MethodChannel('shapeify/capture_feedback')
+            .invokeMethod<void>('shutter');
+      } else {
+        await SystemSound.play(SystemSoundType.click);
+      }
+    } on PlatformException {
+      // Audio feedback should never affect the reading.
+    } on MissingPluginException {
+      // The platform may not provide a shutter sound.
     }
   }
 
@@ -716,9 +737,8 @@ class _GuidedHomeState extends State<GuidedHome> with WidgetsBindingObserver {
               onPressed: reading == null || captureInProgress ? null : _capture,
               iconSize: 48,
               color: Colors.white,
-              icon: captureInProgress
-                ? const SizedBox.square(dimension: 32, child: CircularProgressIndicator())
-                : const Icon(Icons.radio_button_checked),
+              disabledColor: Colors.grey,
+              icon: const Icon(Icons.radio_button_checked),
             ),
           ]),
         ),

@@ -50,6 +50,9 @@ void main() {
             'phase': phase,
             'self': {'id': 'master', 'site': {'latitude': -37, 'longitude': 145}},
             'members': members,
+            'sites': [
+              {'memberId': 'master', 'latitude': -37, 'longitude': 145},
+            ],
             'plan': phase == 'observing' ? {
               'stars': ['Sirius', 'Rigel', 'Betelgeuse'],
               'createdUtc': '2099-12-05T00:00:00Z',
@@ -102,6 +105,12 @@ void main() {
           await waitFor('Group Progress');
           expect(find.text('0 / 3 submitted'), findsOneWidget);
           expect(find.text('Find Shared Stars'), findsNothing);
+          await tester.ensureVisible(find.text('My Star Plan'));
+          await tester.tap(find.text('My Star Plan'));
+          await tester.pump();
+          expect(find.text('Participant Sky Status'), findsOneWidget);
+          expect(find.byTooltip('Outside the dark window'), findsOneWidget);
+          expect(find.byTooltip('Star visibility unavailable'), findsNWidgets(2));
         } finally {
           await tester.pumpWidget(const SizedBox.shrink());
           await server.close(force: true);
