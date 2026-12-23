@@ -17,6 +17,7 @@ import '../protocol/session.dart';
 import '../protocol/session_repository.dart';
 import '../protocol/relay_client.dart';
 import 'home.dart';
+import 'permission_notice.dart';
 import 'relay_group_page.dart';
 import 'welcome_home.dart';
 
@@ -27,6 +28,7 @@ class GuidedHome extends StatefulWidget {
 
 class _GuidedHomeState extends State<GuidedHome> with WidgetsBindingObserver {
   static const demo = bool.fromEnvironment('SHAPEIFY_DEMO');
+  static const _privacyNoticeKey = 'privacyNoticeSeenV1';
   Position? position;
   ExperimentSession? session;
   String observer = '';
@@ -70,6 +72,13 @@ class _GuidedHomeState extends State<GuidedHome> with WidgetsBindingObserver {
       await prefs.setString('stationName', observer);
       if (!mounted) return;
       setState(() => loading = false);
+      if (prefs.getBool(_privacyNoticeKey) != true) {
+        await Future<void>.delayed(const Duration(milliseconds: 250));
+        if (!mounted) return;
+        await _showPrivacyNotice(firstRun: true);
+        if (!mounted) return;
+        await prefs.setBool(_privacyNoticeKey, true);
+      }
       if (relay != null) {
         WidgetsBinding.instance.addPostFrameCallback((_) {
           if (mounted) unawaited(_openSessions());
@@ -90,6 +99,15 @@ class _GuidedHomeState extends State<GuidedHome> with WidgetsBindingObserver {
         }
         var permission = await Geolocator.checkPermission();
         if (permission == LocationPermission.denied) {
+          if (!mounted || !await confirmAndroidPermission(context,
+            title: 'Location for observations',
+            explanation: 'Shape-ify uses your location to find visible stars. '
+                'For group observations, it shares an approximate location '
+                'with the group service and shifts it again for the public map.',
+          )) {
+            return null;
+          }
+          if (!mounted) return null;
           permission = await Geolocator.requestPermission();
         }
         if (permission == LocationPermission.denied ||
@@ -102,7 +120,7 @@ class _GuidedHomeState extends State<GuidedHome> with WidgetsBindingObserver {
               timeLimit: Duration(seconds: 25),
             ));
       })().timeout(const Duration(seconds: 35));
-      if (!mounted) return;
+      if (!mounted || fix == null) return;
       position = fix;
       _updateTargets();
       refreshTimer?.cancel();
@@ -322,12 +340,26 @@ class _GuidedHomeState extends State<GuidedHome> with WidgetsBindingObserver {
       return;
     }
     try {
+      if (!await confirmAndroidPermission(context,
+        title: 'Camera and motion for star observations',
+        explanation: 'The camera shows a live view while you aim at a star. '
+            'Motion sensors measure where the phone is pointing. Shape-ify '
+            'saves the angles and time of your confirmed reading. '
+            'It takes and saves no photos.',
+      ) || !mounted) {
+        return;
+      }
       final cameras = await availableCameras();
       final backs = cameras.where((c) => c.lensDirection == CameraLensDirection.back);
       if (backs.isEmpty) throw StateError('No rear camera found');
       final controller = CameraController(backs.first, ResolutionPreset.medium,
           enableAudio: false);
-      await controller.initialize();
+      try {
+        await controller.initialize();
+      } catch (_) {
+        await controller.dispose();
+        rethrow;
+      }
       if (!mounted) { await controller.dispose(); return; }
       camera = controller;
       accelerometerSubscription = accelerometerEventStream().listen((event) {
@@ -339,8 +371,24 @@ class _GuidedHomeState extends State<GuidedHome> with WidgetsBindingObserver {
         _updateDirection();
       });
       setState(() { aiming = true; loading = false; });
+    } on CameraException catch (e) {
+      final accessDenied = const {
+        'CameraAccessDenied',
+        'CameraAccessDeniedWithoutPrompt',
+        'CameraAccessRestricted',
+      }.contains(e.code);
+      if (mounted) {
+        setState(() {
+          loading = false;
+          error = accessDenied
+              ? 'The observation guide needs camera access to show the sky while you aim.'
+              : 'Camera could not start: ${e.description ?? e.code}';
+        });
+      }
     } catch (e) {
       if (mounted) setState(() { loading = false; error = 'Camera could not start: $e'; });
+    } finally {
+      if (mounted && loading) setState(() => loading = false);
     }
   }
 
@@ -611,20 +659,35 @@ class _GuidedHomeState extends State<GuidedHome> with WidgetsBindingObserver {
   }
 
   void _openSettings() {
-    showModalBottomSheet<void>(
+    unawaited(_showPrivacyNotice());
+  }
+
+  Future<void> _showPrivacyNotice({bool firstRun = false}) async {
+    await showDialog<void>(
       context: context,
-      showDragHandle: true,
-      builder: (context) => SafeArea(
-        child: ListView(
-          shrinkWrap: true,
-          padding: const EdgeInsets.fromLTRB(16, 0, 16, 20),
-          children: [
-            Text('Settings', style: Theme.of(context).textTheme.titleLarge),
-            ListTile(
-              leading: const Icon(Icons.location_on_outlined),
-              title: const Text('Location, camera and motion permissions'),
-              subtitle: const Text('Manage Shape-ify permissions in your phone’s settings.'),
-              onTap: Geolocator.openAppSettings,
+      barrierDismissible: !firstRun,
+      builder: (context) => PopScope(
+        canPop: !firstRun,
+        child: AlertDialog(
+          title: const Text('How Shape-ify uses your phone'),
+          scrollable: true,
+          content: const Text(
+            'Camera gives you a live view to help you line up the star. '
+            'You confirm the sighting yourself. Shape-ify takes and saves no photos.\n\n'
+            'Location helps find stars visible from your observing site and place '
+            'your observations. For group observations, Shape-ify sends an '
+            'approximate location. The public map shifts that position again. '
+            'Your exact location is not shown publicly.\n\n'
+            'Motion sensors help measure the direction and elevation your phone '
+            'was pointing when you confirmed the sighting.\n\n'
+            'Sandpiper Capital Investments uses this information to run Shape-ify '
+            'and produce observation results. You’ll be asked about access when '
+            'you use the relevant features, and you can choose what to allow.',
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.of(context).pop(),
+              child: Text(firstRun ? 'Continue' : 'Close'),
             ),
           ],
         ),

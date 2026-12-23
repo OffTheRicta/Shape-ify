@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
+import 'permission_notice.dart';
 import 'package:flutter/services.dart';
 import 'package:geolocator/geolocator.dart';
 import 'package:qr/qr.dart';
@@ -490,6 +491,15 @@ class _RelayGroupPageState extends State<RelayGroupPage> {
         }
         var permission = await Geolocator.checkPermission();
         if (permission == LocationPermission.denied) {
+          if (!mounted || !await confirmAndroidPermission(context,
+            title: 'Location for your group',
+            explanation: 'Shape-ify uses your location to find visible stars '
+                'and shares an approximate location with the group service. '
+                'Published positions are shifted again on the public map.',
+          )) {
+            return null;
+          }
+          if (!mounted) return null;
           permission = await Geolocator.requestPermission();
         }
         if (permission == LocationPermission.denied ||
@@ -505,6 +515,7 @@ class _RelayGroupPageState extends State<RelayGroupPage> {
           ),
         );
       })().timeout(const Duration(seconds: 35));
+      if (!mounted || fix == null) return;
       final result = await RelayClient.forIdentity(
         current,
       ).site(current, fix.latitude, fix.longitude);

@@ -179,10 +179,18 @@ void main() {
     expect(find.text('Create Group'), findsOneWidget);
     expect(find.text('Join Group'), findsOneWidget);
     expect(find.byType(CircularProgressIndicator), findsNothing);
+    expect(find.text('How Shape-ify uses your phone'), findsNothing);
+    await tester.pump(const Duration(milliseconds: 250));
+    await tester.pumpAndSettle();
+    expect(find.text('How Shape-ify uses your phone'), findsOneWidget);
+    await tester.tap(find.text('Continue'));
+    await tester.pumpAndSettle();
+    expect(find.text('How Shape-ify uses your phone'), findsNothing);
+    expect((await SharedPreferences.getInstance()).getBool('privacyNoticeSeenV1'), true);
   });
 
   testWidgets('Home opens separate create and join forms on a small phone', (tester) async {
-    SharedPreferences.setMockInitialValues({});
+    SharedPreferences.setMockInitialValues({'privacyNoticeSeenV1': true});
     tester.view.devicePixelRatio = 1;
     tester.view.physicalSize = const Size(320, 640);
     addTearDown(tester.view.resetDevicePixelRatio);
